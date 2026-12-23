@@ -1,0 +1,283 @@
+{
+  "scope": "exploratory host-only USB, not formal M1/B07",
+  "valid_repeats": 1,
+  "total_repeats": 5,
+  "consistent_fingerprint": true,
+  "observer_status": "present",
+  "five_repeat_median": "N/A",
+  "runs": [
+    {
+      "repeat": 1,
+      "valid": false,
+      "reason": "host telemetry lost or summary missing",
+      "lossy_diagnostic": {
+        "scope": "diagnostic only; global loss may include non-present events",
+        "fingerprint": {
+          "encoder": "c2.qti.avc.encoder",
+          "decoder": "h264",
+          "hwdec": "D3D11VA",
+          "width": 864,
+          "height": 1920,
+          "renderer": "direct3d11"
+        },
+        "window_duration_s": 104.989013,
+        "media_elapsed_s": 105.0,
+        "active_progress_markers": 22,
+        "observed_present_count": 6161,
+        "global_missing_event_count": 1,
+        "global_written_event_count": 52813,
+        "fps_interval": [
+          58.68233088351826,
+          58.69185568969964
+        ],
+        "same_clock_diagnostic_timings": {
+          "queue_age": {
+            "p95_ms": 0.038,
+            "coverage": {
+              "matched": 6160,
+              "missing": 1,
+              "ambiguous": 0,
+              "invalid_order": 0,
+              "excluded": 0
+            }
+          },
+          "dequeue_to_decode_out": {
+            "p95_ms": 0.417,
+            "coverage": {
+              "matched": 6161,
+              "missing": 0,
+              "ambiguous": 0,
+              "invalid_order": 0,
+              "excluded": 0
+            }
+          },
+          "host_receive_to_present": {
+            "p95_ms": 1.161,
+            "coverage": {
+              "matched": 6161,
+              "missing": 0,
+              "ambiguous": 0,
+              "invalid_order": 0,
+              "excluded": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "repeat": 2,
+      "valid": false,
+      "reason": "host telemetry lost or summary missing",
+      "lossy_diagnostic": {
+        "scope": "diagnostic only; global loss may include non-present events",
+        "fingerprint": {
+          "encoder": "c2.qti.avc.encoder",
+          "decoder": "h264",
+          "hwdec": "D3D11VA",
+          "width": 864,
+          "height": 1920,
+          "renderer": "direct3d11"
+        },
+        "window_duration_s": 105.014294,
+        "media_elapsed_s": 105,
+        "active_progress_markers": 22,
+        "observed_present_count": 6197,
+        "global_missing_event_count": 1,
+        "global_written_event_count": 52603,
+        "fps_interval": [
+          59.01101425297398,
+          59.02053676616632
+        ],
+        "same_clock_diagnostic_timings": {
+          "queue_age": {
+            "p95_ms": 0.052,
+            "coverage": {
+              "matched": 6198,
+              "missing": 0,
+              "ambiguous": 0,
+              "invalid_order": 0,
+              "excluded": 0
+            }
+          },
+          "dequeue_to_decode_out": {
+            "p95_ms": 0.546,
+            "coverage": {
+              "matched": 6198,
+              "missing": 0,
+              "ambiguous": 0,
+              "invalid_order": 0,
+              "excluded": 0
+            }
+          },
+          "host_receive_to_present": {
+            "p95_ms": 1.451,
+            "coverage": {
+              "matched": 6197,
+              "missing": 1,
+              "ambiguous": 0,
+              "invalid_order": 0,
+              "excluded": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "repeat": 3,
+      "valid": false,
+      "reason": "host telemetry lost or summary missing",
+      "lossy_diagnostic": {
+        "scope": "diagnostic only; global loss may include non-present events",
+        "fingerprint": {
+          "encoder": "c2.qti.avc.encoder",
+          "decoder": "h264",
+          "hwdec": "D3D11VA",
+          "width": 864,
+          "height": 1920,
+          "renderer": "direct3d11"
+        },
+        "window_duration_s": 105.000511,
+        "media_elapsed_s": 105,
+        "active_progress_markers": 22,
+        "observed_present_count": 6172,
+        "global_missing_event_count": 1,
+        "global_written_event_count": 52921,
+        "fps_interval": [
+          58.78066631504298,
+          58.790190078217805
+        ],
+        "same_clock_diagnostic_timings": {
+          "queue_age": {
+            "p95_ms": 0.057,
+            "coverage": {
+              "matched": 6171,
+              "missing": 1,
+              "ambiguous": 0,
+              "invalid_order": 0,
+              "excluded": 0
+            }
+          },
+          "dequeue_to_decode_out": {
+            "p95_ms": 0.531,
+            "coverage": {
+              "matched": 6172,
+              "missing": 0,
+              "ambiguous": 0,
+              "invalid_order": 0,
+              "excluded": 0
+            }
+          },
+          "host_receive_to_present": {
+            "p95_ms": 1.374,
+            "coverage": {
+              "matched": 6172,
+              "missing": 0,
+              "ambiguous": 0,
+              "invalid_order": 0,
+              "excluded": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "repeat": 4,
+      "valid": true,
+      "fingerprint": {
+        "encoder": "c2.qti.avc.encoder",
+        "decoder": "h264",
+        "hwdec": "D3D11VA",
+        "width": 864,
+        "height": 1920,
+        "renderer": "direct3d11"
+      },
+      "window_duration_s": 105.000703,
+      "media_elapsed_s": 105,
+      "active_progress_markers": 22,
+      "metrics": {
+        "fps_dynamic": 58.70436886503512,
+        "present_gap_p95_ms": 23.368,
+        "queue_age_p95_ms": 0.056,
+        "host_receive_to_present_p95_ms": 1.447,
+        "bitrate_mbps": 1.0523358115040429,
+        "frame_accept_count": 6164,
+        "frame_drop_count": 0,
+        "present_gap_samples": 6163
+      },
+      "host_observer": {
+        "cpu_median_pct": 0.4524076643556638,
+        "working_set_median_mib": 97.45703125,
+        "observed_points": 53,
+        "cpu_intervals": 52,
+        "working_set_points": 53,
+        "cpu_covered_s": 104.721046,
+        "first_observation_after_start_s": 0.055005,
+        "last_observation_before_end_s": 0.224652,
+        "partial": false,
+        "gpu_decode_pct": "N/A"
+      }
+    },
+    {
+      "repeat": 5,
+      "valid": false,
+      "reason": "host telemetry lost or summary missing",
+      "lossy_diagnostic": {
+        "scope": "diagnostic only; global loss may include non-present events",
+        "fingerprint": {
+          "encoder": "c2.qti.avc.encoder",
+          "decoder": "h264",
+          "hwdec": "D3D11VA",
+          "width": 864,
+          "height": 1920,
+          "renderer": "direct3d11"
+        },
+        "window_duration_s": 105.013176,
+        "media_elapsed_s": 105.0,
+        "active_progress_markers": 22,
+        "observed_present_count": 6176,
+        "global_missing_event_count": 1,
+        "global_written_event_count": 53052,
+        "fps_interval": [
+          58.81166759493114,
+          58.82119020950285
+        ],
+        "same_clock_diagnostic_timings": {
+          "queue_age": {
+            "p95_ms": 0.068,
+            "coverage": {
+              "matched": 6177,
+              "missing": 0,
+              "ambiguous": 0,
+              "invalid_order": 0,
+              "excluded": 0
+            }
+          },
+          "dequeue_to_decode_out": {
+            "p95_ms": 0.569,
+            "coverage": {
+              "matched": 6177,
+              "missing": 0,
+              "ambiguous": 0,
+              "invalid_order": 0,
+              "excluded": 0
+            }
+          },
+          "host_receive_to_present": {
+            "p95_ms": 1.65,
+            "coverage": {
+              "matched": 6176,
+              "missing": 1,
+              "ambiguous": 0,
+              "invalid_order": 0,
+              "excluded": 0
+            }
+          }
+        }
+      }
+    }
+  ],
+  "image_quality": "N/A",
+  "telemetry_overhead_ab": "N/A",
+  "android_stage_timing": "N/A",
+  "physical_input_to_display": "N/A"
+}

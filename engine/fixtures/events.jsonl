@@ -1,0 +1,4 @@
+{"version":1,"request_id":"r2","session_id":"s1","type":"state_changed","state":"streaming","generation":1}
+{"version":1,"request_id":"r3","session_id":"s1","type":"metrics","state":"streaming","generation":1,"attempts":0,"pid":1234}
+{"version":1,"request_id":"r4","session_id":"s1","type":"metrics","state":"streaming","generation":1,"attempts":0,"pid":1234,"codec_actual":"h264","fps_actual":60.0,"sample_age_ms":125}
+{"version":1,"request_id":"bad","session_id":"s1","type":"error","code":"unsupported_version"}

@@ -1,0 +1,284 @@
+{
+  "scope": "host present-call cadence, not physical latency or Android-to-PC delay",
+  "experiment": "present observer enabled identically in both arms",
+  "repeat_count": 10,
+  "valid_repeat_count": 10,
+  "consistent_configuration": true,
+  "consistent_collector_protocol": true,
+  "collector_protocol": "split-stdio-v3-quiet-end",
+  "telemetry_scope": "host+android",
+  "required_pairs": 5,
+  "threshold_percent": 3.0,
+  "pairs": [
+    {
+      "pair": 1,
+      "off_p95_ms": 22.448,
+      "on_p95_ms": 21.657,
+      "change_percent": -3.523699215965792
+    },
+    {
+      "pair": 2,
+      "off_p95_ms": 22.233,
+      "on_p95_ms": 22.671,
+      "change_percent": 1.970044528403725
+    },
+    {
+      "pair": 3,
+      "off_p95_ms": 22.068,
+      "on_p95_ms": 22.321,
+      "change_percent": 1.1464564074678218
+    },
+    {
+      "pair": 4,
+      "off_p95_ms": 22.251,
+      "on_p95_ms": 22.376,
+      "change_percent": 0.5617725046065392
+    },
+    {
+      "pair": 5,
+      "off_p95_ms": 22.318,
+      "on_p95_ms": 22.572,
+      "change_percent": 1.1380948113630218
+    }
+  ],
+  "runs": [
+    {
+      "run": 1,
+      "pair": 1,
+      "order": 1,
+      "arm": "off",
+      "valid": true,
+      "full_experiment": true,
+      "technical": {
+        "encoder": "c2.qti.avc.encoder",
+        "decoder": "h264",
+        "hwdec": "D3D11VA",
+        "width": 864,
+        "height": 1920,
+        "renderer": "direct3d11"
+      },
+      "window_duration_s": 105.007793,
+      "media_elapsed_s": 105,
+      "active_progress_markers": 22,
+      "collector_protocol": "split-stdio-v3-quiet-end",
+      "present_gap_p95_ms": 22.448,
+      "present_gap_samples": 6214,
+      "frame_count": 6215
+    },
+    {
+      "run": 2,
+      "pair": 1,
+      "order": 2,
+      "arm": "on",
+      "valid": true,
+      "full_experiment": true,
+      "technical": {
+        "encoder": "c2.qti.avc.encoder",
+        "decoder": "h264",
+        "hwdec": "D3D11VA",
+        "width": 864,
+        "height": 1920,
+        "renderer": "direct3d11"
+      },
+      "window_duration_s": 105.000403,
+      "media_elapsed_s": 105.0,
+      "active_progress_markers": 22,
+      "collector_protocol": "split-stdio-v3-quiet-end",
+      "present_gap_p95_ms": 21.657,
+      "present_gap_samples": 6215,
+      "frame_count": 6216
+    },
+    {
+      "run": 3,
+      "pair": 2,
+      "order": 1,
+      "arm": "on",
+      "valid": true,
+      "full_experiment": true,
+      "technical": {
+        "encoder": "c2.qti.avc.encoder",
+        "decoder": "h264",
+        "hwdec": "D3D11VA",
+        "width": 864,
+        "height": 1920,
+        "renderer": "direct3d11"
+      },
+      "window_duration_s": 105.001228,
+      "media_elapsed_s": 105,
+      "active_progress_markers": 22,
+      "collector_protocol": "split-stdio-v3-quiet-end",
+      "present_gap_p95_ms": 22.671,
+      "present_gap_samples": 6217,
+      "frame_count": 6218
+    },
+    {
+      "run": 4,
+      "pair": 2,
+      "order": 2,
+      "arm": "off",
+      "valid": true,
+      "full_experiment": true,
+      "technical": {
+        "encoder": "c2.qti.avc.encoder",
+        "decoder": "h264",
+        "hwdec": "D3D11VA",
+        "width": 864,
+        "height": 1920,
+        "renderer": "direct3d11"
+      },
+      "window_duration_s": 104.998223,
+      "media_elapsed_s": 105.0,
+      "active_progress_markers": 22,
+      "collector_protocol": "split-stdio-v3-quiet-end",
+      "present_gap_p95_ms": 22.233,
+      "present_gap_samples": 6213,
+      "frame_count": 6214
+    },
+    {
+      "run": 5,
+      "pair": 3,
+      "order": 1,
+      "arm": "off",
+      "valid": true,
+      "full_experiment": true,
+      "technical": {
+        "encoder": "c2.qti.avc.encoder",
+        "decoder": "h264",
+        "hwdec": "D3D11VA",
+        "width": 864,
+        "height": 1920,
+        "renderer": "direct3d11"
+      },
+      "window_duration_s": 105.009442,
+      "media_elapsed_s": 105.0,
+      "active_progress_markers": 22,
+      "collector_protocol": "split-stdio-v3-quiet-end",
+      "present_gap_p95_ms": 22.068,
+      "present_gap_samples": 6211,
+      "frame_count": 6212
+    },
+    {
+      "run": 6,
+      "pair": 3,
+      "order": 2,
+      "arm": "on",
+      "valid": true,
+      "full_experiment": true,
+      "technical": {
+        "encoder": "c2.qti.avc.encoder",
+        "decoder": "h264",
+        "hwdec": "D3D11VA",
+        "width": 864,
+        "height": 1920,
+        "renderer": "direct3d11"
+      },
+      "window_duration_s": 105.014333,
+      "media_elapsed_s": 105.0,
+      "active_progress_markers": 22,
+      "collector_protocol": "split-stdio-v3-quiet-end",
+      "present_gap_p95_ms": 22.321,
+      "present_gap_samples": 6198,
+      "frame_count": 6199
+    },
+    {
+      "run": 7,
+      "pair": 4,
+      "order": 1,
+      "arm": "on",
+      "valid": true,
+      "full_experiment": true,
+      "technical": {
+        "encoder": "c2.qti.avc.encoder",
+        "decoder": "h264",
+        "hwdec": "D3D11VA",
+        "width": 864,
+        "height": 1920,
+        "renderer": "direct3d11"
+      },
+      "window_duration_s": 105.008799,
+      "media_elapsed_s": 105.0,
+      "active_progress_markers": 22,
+      "collector_protocol": "split-stdio-v3-quiet-end",
+      "present_gap_p95_ms": 22.376,
+      "present_gap_samples": 6211,
+      "frame_count": 6212
+    },
+    {
+      "run": 8,
+      "pair": 4,
+      "order": 2,
+      "arm": "off",
+      "valid": true,
+      "full_experiment": true,
+      "technical": {
+        "encoder": "c2.qti.avc.encoder",
+        "decoder": "h264",
+        "hwdec": "D3D11VA",
+        "width": 864,
+        "height": 1920,
+        "renderer": "direct3d11"
+      },
+      "window_duration_s": 105.009139,
+      "media_elapsed_s": 105.0,
+      "active_progress_markers": 22,
+      "collector_protocol": "split-stdio-v3-quiet-end",
+      "present_gap_p95_ms": 22.251,
+      "present_gap_samples": 6196,
+      "frame_count": 6197
+    },
+    {
+      "run": 9,
+      "pair": 5,
+      "order": 1,
+      "arm": "off",
+      "valid": true,
+      "full_experiment": true,
+      "technical": {
+        "encoder": "c2.qti.avc.encoder",
+        "decoder": "h264",
+        "hwdec": "D3D11VA",
+        "width": 864,
+        "height": 1920,
+        "renderer": "direct3d11"
+      },
+      "window_duration_s": 105.002149,
+      "media_elapsed_s": 105,
+      "active_progress_markers": 22,
+      "collector_protocol": "split-stdio-v3-quiet-end",
+      "present_gap_p95_ms": 22.318,
+      "present_gap_samples": 6223,
+      "frame_count": 6224
+    },
+    {
+      "run": 10,
+      "pair": 5,
+      "order": 2,
+      "arm": "on",
+      "valid": true,
+      "full_experiment": true,
+      "technical": {
+        "encoder": "c2.qti.avc.encoder",
+        "decoder": "h264",
+        "hwdec": "D3D11VA",
+        "width": 864,
+        "height": 1920,
+        "renderer": "direct3d11"
+      },
+      "window_duration_s": 104.992363,
+      "media_elapsed_s": 105.0,
+      "active_progress_markers": 22,
+      "collector_protocol": "split-stdio-v3-quiet-end",
+      "present_gap_p95_ms": 22.572,
+      "present_gap_samples": 6198,
+      "frame_count": 6199
+    }
+  ],
+  "median_off_p95_ms": 22.251,
+  "median_on_p95_ms": 22.376,
+  "median_paired_change_percent": 1.1380948113630218,
+  "median_ratio_change_percent": 0.5617725046065392,
+  "result": "pass",
+  "image_quality": "N/A",
+  "physical_input_to_display": "N/A",
+  "android_one_way_latency": "N/A"
+}

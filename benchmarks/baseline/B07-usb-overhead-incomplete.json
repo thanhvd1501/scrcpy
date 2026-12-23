@@ -1,0 +1,70 @@
+{
+  "scope": "host present-call cadence, not physical latency or Android-to-PC delay",
+  "experiment": "present observer enabled identically in both arms",
+  "repeat_count": 3,
+  "valid_repeat_count": 2,
+  "consistent_configuration": true,
+  "telemetry_scope": "host+android",
+  "required_pairs": 5,
+  "threshold_percent": 3.0,
+  "pairs": [],
+  "runs": [
+    {
+      "run": 1,
+      "pair": 1,
+      "order": 1,
+      "arm": "off",
+      "valid": true,
+      "full_experiment": true,
+      "technical": {
+        "encoder": "c2.qti.avc.encoder",
+        "decoder": "h264",
+        "hwdec": "D3D11VA",
+        "width": 864,
+        "height": 1920,
+        "renderer": "direct3d11"
+      },
+      "window_duration_s": 105.004726,
+      "media_elapsed_s": 105.0,
+      "active_progress_markers": 22,
+      "present_gap_p95_ms": 23.035,
+      "present_gap_samples": 6200,
+      "frame_count": 6201
+    },
+    {
+      "run": 2,
+      "pair": 1,
+      "order": 2,
+      "arm": "on",
+      "valid": true,
+      "full_experiment": true,
+      "technical": {
+        "encoder": "c2.qti.avc.encoder",
+        "decoder": "h264",
+        "hwdec": "D3D11VA",
+        "width": 864,
+        "height": 1920,
+        "renderer": "direct3d11"
+      },
+      "window_duration_s": 105.003523,
+      "media_elapsed_s": 105,
+      "active_progress_markers": 22,
+      "present_gap_p95_ms": 22.562,
+      "present_gap_samples": 6214,
+      "frame_count": 6215
+    },
+    {
+      "sequence": 3,
+      "valid": false,
+      "reason": "runner did not validate capture"
+    }
+  ],
+  "median_off_p95_ms": "N/A",
+  "median_on_p95_ms": "N/A",
+  "median_paired_change_percent": "N/A",
+  "median_ratio_change_percent": "N/A",
+  "result": "not-pass: incomplete or inconsistent",
+  "image_quality": "N/A",
+  "physical_input_to_display": "N/A",
+  "android_one_way_latency": "N/A"
+}

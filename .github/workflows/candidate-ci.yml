@@ -1,0 +1,171 @@
+# PR validation only. No release upload, credentials, or attached devices.
+name: Candidate CI (host-only)
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: candidate-ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  native-unix:
+    name: Native CLI (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Linux development dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y meson ninja-build nasm ffmpeg libavcodec-dev \
+            libavdevice-dev libavformat-dev libavutil-dev libswresample-dev \
+            libusb-1.0-0-dev libv4l-dev libva-dev libdrm-dev libgbm-dev \
+            libasound2-dev libpulse-dev libaudio-dev libfribidi-dev \
+            libjack-dev libsndio-dev libx11-dev libxext-dev libxrandr-dev \
+            libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev \
+            libxkbcommon-dev libgl1-mesa-dev libgles2-mesa-dev libegl1-mesa-dev \
+            libdbus-1-dev libibus-1.0-dev libudev-dev libthai-dev \
+            libpipewire-0.3-dev libwayland-dev libdecor-0-dev liburing-dev
+          # Match the pinned/hash-checked SDL source used by the release build.
+          app/deps/sdl.sh linux native shared
+          printf 'PKG_CONFIG_PATH=%s\n' "$PWD/app/deps/work/install/linux-native-shared/lib/pkgconfig" >> "$GITHUB_ENV"
+          printf 'LD_LIBRARY_PATH=%s\n' "$PWD/app/deps/work/install/linux-native-shared/lib" >> "$GITHUB_ENV"
+      - name: macOS development dependencies
+        if: runner.os == 'macOS'
+        run: brew install meson ninja pkgconf ffmpeg sdl3 libusb
+      - name: Independent debug tests and release CLI
+        shell: bash
+        run: bash benchmarks/release/ci-native.sh
+      - name: Python trace and policy fixtures (no devices)
+        run: |
+          python3 -B -m unittest discover -s benchmarks/report -v
+          python3 -B -m unittest discover -s benchmarks/android -v
+          python3 -B -m unittest discover -s benchmarks/network -v
+          python3 -B -m unittest discover -s benchmarks/soak -p 'test_*.py' -v
+          python3 -B -m unittest discover -s benchmarks/release -p 'test_plan_abf.py' -v
+        if: runner.os == 'Linux'
+
+  native-windows:
+    name: Native CLI (Windows UCRT64)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-meson
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-ffmpeg
+            mingw-w64-ucrt-x86_64-sdl3
+            mingw-w64-ucrt-x86_64-libusb
+      - name: Independent debug tests and release CLI
+        run: bash benchmarks/release/ci-native.sh
+
+  android-host:
+    name: Android JVM tests and unsigned server builds
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: zulu
+          java-version: '21'
+          cache: gradle
+      - name: Exact SDK from server/build.gradle
+        shell: bash
+        run: |
+          # Hosted image licenses only. No license acceptance automation,
+          # no emulator setup, no ADB transport and no signing keys.
+          sdkmanager --sdk_root="$ANDROID_HOME" --install 'platforms;android-37.2' 'build-tools;37.0.0' < /dev/null
+          test -f "$ANDROID_HOME/platforms/android-37.2/android.jar"
+          test -x "$ANDROID_HOME/build-tools/37.0.0/d8"
+      - name: Gradle wrapper tests and debug server
+        run: ./gradlew --no-daemon :server:testDebugUnitTest :server:assembleDebug
+      - name: Separate unsigned release server
+        run: ./gradlew --no-daemon :server:assembleRelease
+      - name: Verify server artifact
+        run: |
+          test -f server/build/outputs/apk/release/server-release-unsigned.apk
+          sha256sum server/build/outputs/apk/release/server-release-unsigned.apk
+
+  engine:
+    name: Rust session manager (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Rust host toolchain
+        run: rustup component add rustfmt clippy
+      - run: cargo fmt --manifest-path engine/Cargo.toml --all -- --check
+      - run: cargo clippy --locked --manifest-path engine/Cargo.toml --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --manifest-path engine/Cargo.toml --workspace
+      - run: cargo build --locked --manifest-path engine/Cargo.toml --workspace --release
+      - name: Local fake peers (Windows)
+        if: runner.os == 'Windows'
+        run: python -B benchmarks/sessions/check.py engine/target/release/scrcpy-session.exe
+      - name: Local fake peers (Linux)
+        if: runner.os == 'Linux'
+        run: python3 -B benchmarks/sessions/check.py engine/target/release/scrcpy-session
+
+  dashboard-windows:
+    name: Qt dashboard (Windows, headless fixtures)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build Rust manager using Windows Rust toolchain
+        run: cargo build --locked --manifest-path engine/Cargo.toml --workspace --release
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-qt6-base
+            mingw-w64-ucrt-x86_64-qt6-declarative
+      - name: Build and test Qt, then independent release build
+        shell: msys2 {0}
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: |
+          manager=$(cygpath -am engine/target/release/scrcpy-session.exe)
+          cmake -S desktop -B build-ci-qt-debug -G Ninja -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON "-DDASH_MANAGER=$manager"
+          cmake --build build-ci-qt-debug
+          ctest --test-dir build-ci-qt-debug --output-on-failure --no-tests=error
+          cmake -S desktop -B build-ci-qt-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+          cmake --build build-ci-qt-release

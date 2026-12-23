@@ -1,0 +1,32 @@
+/* Generated from qml/GlassTheme.qml. Run: python desktop/theme/export_tokens.py */
+:root {
+  --glass-canvas-start: #070b14;
+  --glass-canvas-end: #0f172a;
+  --glass-ambient-cyan: #03403e;
+  --glass-ambient-blue: #1b264c;
+  --glass-ambient-indigo: #2b1946;
+  --glass-primary: #f8fafc;
+  --glass-secondary: #b3c3d7;
+  --glass-tertiary: #94a3b8;
+  --glass-accent: #80efe2;
+  --glass-warning: #ffcf92;
+  --glass-danger: #ffb4bb;
+  --glass-panel: #ffffff0f;
+  --glass-outline: #ffffff29;
+  --glass-edge: #ffffff40;
+  --glass-active-edge: #2dd4bf8c;
+  --glass-active-fill: #2ab8a932;
+  --glass-button: #ffffff14;
+  --glass-inset: #101b2b75;
+  --glass-popup: #1a2638f2;
+  --glass-panel-radius: 22px;
+  --glass-card-radius: 16px;
+  --glass-control-radius: 14px;
+  --glass-motion-ms: 120ms;
+  --glass-frost-px: 24px;
+  --glass-saturation: 1.60;
+  --glass-canvas-gradient: radial-gradient(ellipse at 4% 17%, var(--glass-ambient-cyan), transparent 62%), radial-gradient(ellipse at 70% 18%, var(--glass-ambient-blue), transparent 58%), radial-gradient(ellipse at 89% 77%, var(--glass-ambient-indigo), transparent 65%), linear-gradient(135deg, var(--glass-canvas-start), var(--glass-canvas-end));
+  --glass-backdrop: blur(var(--glass-frost-px)) saturate(var(--glass-saturation));
+  --glass-bevel: inset 0 1px 1px var(--glass-edge);
+  --glass-focus-ring: 0 0 0 2px var(--glass-accent);
+}

@@ -1,0 +1,27 @@
+name: Session manager
+on:
+  push:
+    paths: ['engine/**', 'benchmarks/sessions/**', '.github/workflows/session-engine.yml']
+  pull_request:
+    paths: ['engine/**', 'benchmarks/sessions/**', '.github/workflows/session-engine.yml']
+permissions:
+  contents: read
+jobs:
+  engine:
+    strategy:
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup component add clippy rustfmt
+      - run: cargo fmt --manifest-path engine/Cargo.toml --all -- --check
+      - run: cargo clippy --locked --manifest-path engine/Cargo.toml --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --manifest-path engine/Cargo.toml --workspace
+      - run: cargo build --locked --manifest-path engine/Cargo.toml --workspace
+      - if: runner.os == 'Windows'
+        run: python benchmarks/sessions/check.py engine/target/debug/scrcpy-session.exe
+      - if: runner.os == 'Linux'
+        run: python3 benchmarks/sessions/check.py engine/target/debug/scrcpy-session
+

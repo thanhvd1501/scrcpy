@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="vi">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>scrcpy benchmark</title>
+<style>
+  html,body { margin:0; width:100%; height:100%; overflow:hidden; background:#000; color:#c8d6e5; font:18px system-ui,sans-serif }
+  video { display:block; width:100%; height:100%; object-fit:contain; background:#000 }
+  #status { position:absolute; inset:0; display:grid; place-content:center; gap:12px; text-align:center; padding:20px; background:#101820 }
+  #status[hidden], button[hidden] { display:none }
+  button { color:inherit; background:#284356; padding:12px; border:1px solid #64849a; border-radius:8px; font:inherit }
+  #status.postroll {
+    background:linear-gradient(125deg,#102337,#365a79,#251d46,#102337);
+    background-size:300% 300%;
+    animation:postroll-idle 4s linear both;
+  }
+  @keyframes postroll-idle {
+    from { background-position:0% 30%; }
+    to { background-position:100% 70%; }
+  }
+</style>
+<video id="video" muted playsinline preload="auto"></video>
+<div id="status"><span id="message">Đang tải video kiểm thử cục bộ…</span><button id="start" hidden>Bắt đầu kiểm thử</button></div>
+<script>
+"use strict";
+const video = document.getElementById("video");
+const status = document.getElementById("status");
+const message = document.getElementById("message");
+const startButton = document.getElementById("start");
+let run = 0, lastRun = 0, busy = false, started = false;
+let quietEnd = false, settlingRun = 0;
+let activeSent = false, staticSent = false, nextSample = 5, fallback = false;
+let outgoing = Promise.resolve(), pollTimer, frameCallback, postrollTimer;
+let pageFailed = false;
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+function position() { return Number.isFinite(video.currentTime) ? video.currentTime : 0; }
+function stopPostroll() {
+  clearTimeout(postrollTimer);
+  postrollTimer = undefined;
+  settlingRun = 0;
+  status.classList.remove("postroll");
+}
+function beginPostroll() {
+  // Deliberately outside the measured media timeline: keep the owned idle
+  // screen changing briefly while scrcpy and the server shut down.
+  stopPostroll();
+  status.classList.add("postroll");
+  postrollTimer = setTimeout(stopPostroll, 4000);
+}
+function notify(kind, pos = position(), extra = {}) {
+  // Capture the browser's monotonic clock at event creation, not HTTP delivery.
+  const event = {kind, run, pos, t_ms: performance.now(), ...extra};
+  outgoing = outgoing.then(async () => {
+    try {
+      const response = await fetch("event", {
+        method:"POST", headers:{"Content-Type":"application/json"},
+        body:JSON.stringify(event), cache:"no-store", keepalive:true
+      });
+      if (!response.ok) throw Error("HTTP " + response.status);
+    } catch (error) {
+      failPage("Không gửi được trạng thái kiểm thử.");
+    }
+  });
+}
+function failPage(text) {
+  stopPostroll();
+  pageFailed = true;
+  busy = false;
+  video.pause();
+  clearTimeout(pollTimer);
+  status.hidden = false;
+  startButton.hidden = true;
+  message.textContent = text;
+}
+function finish(kind, extra = {}) {
+  if (!busy) return;
+  stopPostroll();
+  const fullClipEnded = kind === "end" && started && staticSent
+                       && position() >= 149.95;
+  notify(kind, position(), extra);
+  busy = false;
+  video.pause();
+  if (frameCallback !== undefined && video.cancelVideoFrameCallback)
+    video.cancelVideoFrameCallback(frameCallback);
+  fallback = false;
+  status.hidden = false;
+  startButton.hidden = true;
+  message.textContent = "Đang chờ lần kiểm thử tiếp theo…";
+  if (fullClipEnded && quietEnd) {
+    // Leave the last synthetic video frame on screen. Unlike the original
+    // moving postroll, this creates no *intentional* encoder work as the host
+    // closes the socket. System/compositor repeats remain possible.
+    status.hidden = true;
+    settlingRun = run;
+    postrollTimer = setTimeout(() => {
+      if (settlingRun === run && !busy && !pageFailed && !document.hidden) {
+        settlingRun = 0;
+        notify("settled");
+      }
+    }, 1250);
+  } else if (fullClipEnded) beginPostroll();
+  schedulePoll();
+}
+function reviewFrame(mediaTime) {
+  if (!busy || !Number.isFinite(mediaTime)) return;
+  if (!started) {
+    started = true;
+    notify("start", mediaTime);
+  }
+  if (!activeSent && mediaTime >= 30) { activeSent = true; notify("active", mediaTime); }
+  if (!staticSent && mediaTime >= 140) { staticSent = true; notify("static", mediaTime); }
+  if (mediaTime >= nextSample) {
+    notify("sample", mediaTime);
+    nextSample = (Math.floor(mediaTime / 5) + 1) * 5;
+  }
+}
+function onFrame(now, info) {
+  if (!busy || fallback) return;
+  reviewFrame(info.mediaTime);
+  frameCallback = video.requestVideoFrameCallback(onFrame);
+}
+async function beginPlayback() {
+  try {
+    video.muted = true;
+    await video.play();
+    if (!busy || pageFailed) return;
+    startButton.hidden = true;
+    status.hidden = true;
+    fallback = false;
+    if (!video.requestVideoFrameCallback) {
+      finish("error", {fatal:true, reason:"requestVideoFrameCallback unavailable"}); return;
+    }
+    frameCallback = video.requestVideoFrameCallback(onFrame);
+  } catch (error) {
+    if (!busy) return;
+    fallback = true;
+    notify("autoplay_blocked", position(), {fatal:false});
+    status.hidden = false;
+    startButton.hidden = false;
+    message.textContent = "Trình duyệt cần một thao tác để phát video.";
+  }
+}
+async function play(newRun, teardownSmoke = false, quietAfterEnd = false) {
+  if (busy || newRun <= lastRun || pageFailed) return;
+  stopPostroll();
+  quietEnd = quietAfterEnd;
+  lastRun = newRun;
+  run = newRun;
+  busy = true;
+  started = activeSent = staticSent = fallback = false;
+  nextSample = teardownSmoke ? 140 : 5;
+  // Explicit diagnostic only: observe the last 13 true media seconds.
+  // Never create synthetic start/active timestamps for this short run.
+  video.currentTime = teardownSmoke ? 137 : 0;
+  // Set dimensions once; don't resize or add overlays during active video.
+  await beginPlayback();
+}
+startButton.addEventListener("click", () => {
+  if (busy && fallback) beginPlayback();
+});
+video.addEventListener("ended", () => finish("end"));
+video.addEventListener("error", () => {
+  if (busy) finish("error", {fatal:true, reason:"media_error", code:video.error?.code});
+  else if (!pageFailed) {
+    notify("error", position(), {fatal:true, reason:"media_init_error", code:video.error?.code});
+    failPage("Không mở được video kiểm thử.");
+  }
+});
+for (const name of ["waiting", "stalled"]) {
+  video.addEventListener(name, () => {
+    if (busy) notify(name, position(), {fatal:false, phase:started ? "playback" : "initializing"});
+  });
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    if (settlingRun) notify("hidden", position(), {fatal:true});
+    stopPostroll();
+    if (busy) finish("hidden", {fatal:true});
+  }
+});
+window.addEventListener("pagehide", () => {
+  if (settlingRun) notify("hidden", position(), {fatal:true});
+  stopPostroll();
+  if (busy) finish("hidden", {fatal:true});
+});
+function schedulePoll() {
+  clearTimeout(pollTimer);
+  if (!busy && !pageFailed) pollTimer = setTimeout(poll, 500);
+}
+async function poll() {
+  if (busy || pageFailed) return;
+  try {
+    const response = await fetch("command", {cache:"no-store"});
+    if (!response.ok) throw Error("command");
+    const command = await response.json();
+    if (command.action === "stop") {
+      // Only polled while idle; the host can end outstanding run collection.
+      pageFailed = true;
+      stopPostroll();
+      message.textContent = "Đã dừng kiểm thử.";
+      return;
+    }
+    if (command.action === "play" && Number.isSafeInteger(command.run) && command.run > lastRun)
+      await play(command.run, command.teardown_smoke === true, command.quiet_after_end === true);
+  } catch (error) {
+    // Idle polling can tolerate startup/reconnection delays; never fetch
+    // commands while media is measured.
+    await sleep(1000);
+  }
+  schedulePoll();
+}
+async function initialize() {
+  try {
+    const response = await fetch("clip", {cache:"no-store"});
+    if (!response.ok) throw Error("clip");
+    const blob = await response.blob();
+    if (!blob.size) throw Error("empty clip");
+    const ready = new Promise((resolve, reject) => {
+      video.addEventListener("canplay", resolve, {once:true});
+      video.addEventListener("error", reject, {once:true});
+    });
+    video.src = URL.createObjectURL(blob);
+    await ready;
+    notify("ready", 0, {bytes:blob.size, duration:video.duration,
+                        width:video.videoWidth, height:video.videoHeight});
+    message.textContent = "Đã sẵn sàng. Đang chờ lệnh kiểm thử…";
+    schedulePoll();
+  } catch (error) {
+    if (!pageFailed) notify("error", 0, {fatal:true, reason:"clip_init"});
+    failPage("Không tải được video kiểm thử.");
+  }
+}
+initialize();
+</script>
+</html>

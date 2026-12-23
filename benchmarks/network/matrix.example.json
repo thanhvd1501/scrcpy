@@ -1,0 +1,83 @@
+{
+  "provenance": "device",
+  "runs": {
+    "fixed": {
+      "host": "fixed.host.jsonl",
+      "adaptive": false,
+      "buffer_ms": 0,
+      "host_boundaries_us": [
+        0,
+        60000000,
+        120000000,
+        180000000
+      ],
+      "shaper_caps_mbps": [
+        20,
+        6,
+        20
+      ],
+      "common": {
+        "commit": "replace-with-build-id",
+        "workload": "text-motion-01",
+        "device_label": "D1",
+        "lan_label": "L1",
+        "codec": "h264",
+        "size": 1920,
+        "fps": 60,
+        "start_bps": 12000000
+      }
+    },
+    "adaptive": {
+      "host": "adaptive.host.jsonl",
+      "adaptive": true,
+      "buffer_ms": 0,
+      "host_boundaries_us": [
+        0,
+        60000000,
+        120000000,
+        180000000
+      ],
+      "shaper_caps_mbps": [
+        20,
+        6,
+        20
+      ],
+      "common": {
+        "commit": "replace-with-build-id",
+        "workload": "text-motion-01",
+        "device_label": "D1",
+        "lan_label": "L1",
+        "codec": "h264",
+        "size": 1920,
+        "fps": 60,
+        "start_bps": 12000000
+      }
+    },
+    "buffer20": {
+      "host": "buffer20.host.jsonl",
+      "adaptive": false,
+      "buffer_ms": 20,
+      "host_boundaries_us": [
+        0,
+        60000000,
+        120000000,
+        180000000
+      ],
+      "shaper_caps_mbps": [
+        20,
+        6,
+        20
+      ],
+      "common": {
+        "commit": "replace-with-build-id",
+        "workload": "text-motion-01",
+        "device_label": "D1",
+        "lan_label": "L1",
+        "codec": "h264",
+        "size": 1920,
+        "fps": 60,
+        "start_bps": 12000000
+      }
+    }
+  }
+}

@@ -1,0 +1,253 @@
+{
+  "scope": "offline synthetic packet A/B (no mux, physical input, display, or phone)",
+  "fixture": {
+    "duration_s": 36,
+    "width": 96,
+    "height": 64,
+    "fps": 6,
+    "codec": "H264 no-B closed GOP12 / AAC sine 48kHz",
+    "sha256": "3e4a07b8dcd64c1c3f2d3218c08c3dc0f62f922b551db2a459a7cc7f83768451",
+    "file_bytes": 752862,
+    "selected_packets": 1905,
+    "payload_bytes": 741067
+  },
+  "notes": [
+    "One excluded warmup per mode; order alternates; new subprocess each run.",
+    "capture_ns measures only demux loop + optional ring and timing calls, excludes startup/stream-info/mux.",
+    "timed_work_ns/timed_p95_ns measure clock-call baseline vs ring_push plus clock calls; p95 is per run, median of p95s.",
+    "peak_working_set_bytes is OS process peak RSS on Windows, not ring allocation or a bound; 0 means unavailable.",
+    "ring_peak_accounted_bytes is ring budget estimate including packet data/metadata, not total RSS.",
+    "This short low-res input does not establish overhead on real-time scrcpy or high-bitrate video."
+  ],
+  "warmups": [
+    {
+      "mode": "demux",
+      "input_packets": 1905,
+      "payload_bytes": 741067,
+      "capture_ns": 1754900,
+      "timed_work_ns": 54500,
+      "timed_p95_ns": 100,
+      "peak_working_set_bytes": 24084480,
+      "ring_peak_accounted_bytes": 0,
+      "ring_end_accounted_bytes": 0,
+      "ring_retained_packets": 0,
+      "ring_discarded_packets": 0,
+      "dropped": 0
+    },
+    {
+      "mode": "ring",
+      "input_packets": 1905,
+      "payload_bytes": 741067,
+      "capture_ns": 3706600,
+      "timed_work_ns": 1716700,
+      "timed_p95_ns": 3300,
+      "peak_working_set_bytes": 24944640,
+      "ring_peak_accounted_bytes": 2300298,
+      "ring_end_accounted_bytes": 2161139,
+      "ring_retained_packets": 1481,
+      "ring_discarded_packets": 424,
+      "dropped": 1
+    }
+  ],
+  "pairs": [
+    {
+      "order": [
+        "demux",
+        "ring"
+      ],
+      "demux": {
+        "mode": "demux",
+        "input_packets": 1905,
+        "payload_bytes": 741067,
+        "capture_ns": 1744300,
+        "timed_work_ns": 45600,
+        "timed_p95_ns": 100,
+        "peak_working_set_bytes": 24080384,
+        "ring_peak_accounted_bytes": 0,
+        "ring_end_accounted_bytes": 0,
+        "ring_retained_packets": 0,
+        "ring_discarded_packets": 0,
+        "dropped": 0
+      },
+      "ring": {
+        "mode": "ring",
+        "input_packets": 1905,
+        "payload_bytes": 741067,
+        "capture_ns": 3694100,
+        "timed_work_ns": 1636700,
+        "timed_p95_ns": 2700,
+        "peak_working_set_bytes": 24903680,
+        "ring_peak_accounted_bytes": 2300298,
+        "ring_end_accounted_bytes": 2161139,
+        "ring_retained_packets": 1481,
+        "ring_discarded_packets": 424,
+        "dropped": 1
+      }
+    },
+    {
+      "order": [
+        "ring",
+        "demux"
+      ],
+      "ring": {
+        "mode": "ring",
+        "input_packets": 1905,
+        "payload_bytes": 741067,
+        "capture_ns": 3383000,
+        "timed_work_ns": 1530500,
+        "timed_p95_ns": 700,
+        "peak_working_set_bytes": 24956928,
+        "ring_peak_accounted_bytes": 2300298,
+        "ring_end_accounted_bytes": 2161139,
+        "ring_retained_packets": 1481,
+        "ring_discarded_packets": 424,
+        "dropped": 1
+      },
+      "demux": {
+        "mode": "demux",
+        "input_packets": 1905,
+        "payload_bytes": 741067,
+        "capture_ns": 1601600,
+        "timed_work_ns": 42900,
+        "timed_p95_ns": 100,
+        "peak_working_set_bytes": 24113152,
+        "ring_peak_accounted_bytes": 0,
+        "ring_end_accounted_bytes": 0,
+        "ring_retained_packets": 0,
+        "ring_discarded_packets": 0,
+        "dropped": 0
+      }
+    },
+    {
+      "order": [
+        "demux",
+        "ring"
+      ],
+      "demux": {
+        "mode": "demux",
+        "input_packets": 1905,
+        "payload_bytes": 741067,
+        "capture_ns": 1935200,
+        "timed_work_ns": 47100,
+        "timed_p95_ns": 100,
+        "peak_working_set_bytes": 24035328,
+        "ring_peak_accounted_bytes": 0,
+        "ring_end_accounted_bytes": 0,
+        "ring_retained_packets": 0,
+        "ring_discarded_packets": 0,
+        "dropped": 0
+      },
+      "ring": {
+        "mode": "ring",
+        "input_packets": 1905,
+        "payload_bytes": 741067,
+        "capture_ns": 3087700,
+        "timed_work_ns": 1309200,
+        "timed_p95_ns": 800,
+        "peak_working_set_bytes": 24895488,
+        "ring_peak_accounted_bytes": 2300298,
+        "ring_end_accounted_bytes": 2161139,
+        "ring_retained_packets": 1481,
+        "ring_discarded_packets": 424,
+        "dropped": 1
+      }
+    },
+    {
+      "order": [
+        "ring",
+        "demux"
+      ],
+      "ring": {
+        "mode": "ring",
+        "input_packets": 1905,
+        "payload_bytes": 741067,
+        "capture_ns": 3044200,
+        "timed_work_ns": 1270100,
+        "timed_p95_ns": 600,
+        "peak_working_set_bytes": 24870912,
+        "ring_peak_accounted_bytes": 2300298,
+        "ring_end_accounted_bytes": 2161139,
+        "ring_retained_packets": 1481,
+        "ring_discarded_packets": 424,
+        "dropped": 1
+      },
+      "demux": {
+        "mode": "demux",
+        "input_packets": 1905,
+        "payload_bytes": 741067,
+        "capture_ns": 2863000,
+        "timed_work_ns": 45700,
+        "timed_p95_ns": 100,
+        "peak_working_set_bytes": 24121344,
+        "ring_peak_accounted_bytes": 0,
+        "ring_end_accounted_bytes": 0,
+        "ring_retained_packets": 0,
+        "ring_discarded_packets": 0,
+        "dropped": 0
+      }
+    },
+    {
+      "order": [
+        "demux",
+        "ring"
+      ],
+      "demux": {
+        "mode": "demux",
+        "input_packets": 1905,
+        "payload_bytes": 741067,
+        "capture_ns": 1696500,
+        "timed_work_ns": 47500,
+        "timed_p95_ns": 100,
+        "peak_working_set_bytes": 24104960,
+        "ring_peak_accounted_bytes": 0,
+        "ring_end_accounted_bytes": 0,
+        "ring_retained_packets": 0,
+        "ring_discarded_packets": 0,
+        "dropped": 0
+      },
+      "ring": {
+        "mode": "ring",
+        "input_packets": 1905,
+        "payload_bytes": 741067,
+        "capture_ns": 4152400,
+        "timed_work_ns": 1794700,
+        "timed_p95_ns": 2200,
+        "peak_working_set_bytes": 24965120,
+        "ring_peak_accounted_bytes": 2300298,
+        "ring_end_accounted_bytes": 2161139,
+        "ring_retained_packets": 1481,
+        "ring_discarded_packets": 424,
+        "dropped": 1
+      }
+    }
+  ],
+  "median": {
+    "demux": {
+      "capture_ns": 1744300,
+      "timed_work_ns": 45700,
+      "timed_p95_ns": 100,
+      "peak_working_set_bytes": 24104960,
+      "ring_peak_accounted_bytes": 0,
+      "ring_end_accounted_bytes": 0,
+      "ring_retained_packets": 0,
+      "ring_discarded_packets": 0
+    },
+    "ring": {
+      "capture_ns": 3383000,
+      "timed_work_ns": 1530500,
+      "timed_p95_ns": 800,
+      "peak_working_set_bytes": 24903680,
+      "ring_peak_accounted_bytes": 2300298,
+      "ring_end_accounted_bytes": 2161139,
+      "ring_retained_packets": 1481,
+      "ring_discarded_packets": 424
+    }
+  },
+  "paired_capture_delta_ns": [
+    1949800,
+    1781400,
+    1152500,
+    181200,
+    2455900
+  ]
+}

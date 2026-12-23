@@ -1,0 +1,6 @@
+List of devices attached
+usb01 device product:x model:Twin_Phone transport_id:1
+usb02 device model:Twin_Phone transport_id:2
+usb03 unauthorized transport_id:3
+usb04 offline transport_id:4
+10.1.1.2:5555 device model:Lan_Phone

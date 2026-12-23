@@ -1,0 +1,153 @@
+{
+  "kind": "USB native M2 functional smokes; each 13s of synthetic clip; not comparative latency/stability/physical FPS results",
+  "client": "3a954fbaf5ca9e5a6e65e1832b6e48a7c72b92a8bb2350b6ed7c96e1c5608a75",
+  "server": "8ebc8a06ee9171acd9830174f3f56da83d39980438f7adda44742744c4415a18",
+  "clip": "cab1296b5b37aecaf93815be9d707aa1a1711315d8c41bd9877c64e16004a8d7",
+  "window": "host receive time of media start plus 0.5s to static minus 0.5s; exploratory count/duration",
+  "runs": [
+    {
+      "case": "V01-interactive",
+      "actual_decoded_px": [
+        864,
+        1920
+      ],
+      "texture_px": [
+        864,
+        1920
+      ],
+      "encoder": "c2.qti.avc.encoder",
+      "decoder": "h264",
+      "hwdec": "D3D11VA",
+      "renderer": "direct3d11",
+      "host": {
+        "dropped": 0,
+        "written": 4952
+      },
+      "android": {
+        "dropped": 0,
+        "written": 3311,
+        "write_errors": 1,
+        "dequeue_errors": 0
+      },
+      "pts": {
+        "matched": 825,
+        "missing": 0,
+        "ambiguous": 0
+      },
+      "closing_write": "single_terminal_peer_eof_write_error",
+      "dynamic_window_s": 1.9774,
+      "dynamic_count": 120,
+      "short_host_present_hz": 60.69,
+      "exit_code": 0,
+      "forced": false
+    },
+    {
+      "case": "V01-quality",
+      "actual_decoded_px": [
+        864,
+        1920
+      ],
+      "texture_px": [
+        896,
+        1920
+      ],
+      "encoder": "c2.qti.hevc.encoder",
+      "decoder": "hevc",
+      "hwdec": "D3D11VA",
+      "renderer": "direct3d11",
+      "host": {
+        "dropped": 0,
+        "written": 5084
+      },
+      "android": {
+        "dropped": 0,
+        "written": 3399,
+        "write_errors": 1,
+        "dequeue_errors": 0
+      },
+      "pts": {
+        "matched": 847,
+        "missing": 0,
+        "ambiguous": 0
+      },
+      "closing_write": "single_terminal_peer_eof_write_error",
+      "dynamic_window_s": 1.982,
+      "dynamic_count": 117,
+      "short_host_present_hz": 59.03,
+      "exit_code": 0,
+      "forced": false
+    },
+    {
+      "case": "V01-high-refresh",
+      "actual_decoded_px": [
+        864,
+        1920
+      ],
+      "texture_px": [
+        864,
+        1920
+      ],
+      "encoder": "c2.qti.avc.encoder",
+      "decoder": "h264",
+      "hwdec": "D3D11VA",
+      "renderer": "direct3d11",
+      "host": {
+        "dropped": 0,
+        "written": 5114
+      },
+      "android": {
+        "dropped": 0,
+        "written": 3419,
+        "write_errors": 1,
+        "dequeue_errors": 0
+      },
+      "pts": {
+        "matched": 852,
+        "missing": 0,
+        "ambiguous": 0
+      },
+      "closing_write": "single_terminal_peer_eof_write_error",
+      "dynamic_window_s": 1.9794,
+      "dynamic_count": 118,
+      "short_host_present_hz": 59.61,
+      "exit_code": 0,
+      "forced": false
+    },
+    {
+      "case": "C",
+      "actual_decoded_px": [
+        864,
+        1920
+      ],
+      "texture_px": [
+        864,
+        1920
+      ],
+      "encoder": "c2.qti.avc.encoder",
+      "decoder": "h264",
+      "hwdec": "software",
+      "renderer": "direct3d11",
+      "host": {
+        "dropped": 0,
+        "written": 5030
+      },
+      "android": {
+        "dropped": 0,
+        "written": 3363,
+        "write_errors": 1,
+        "dequeue_errors": 0
+      },
+      "pts": {
+        "matched": 838,
+        "missing": 0,
+        "ambiguous": 0
+      },
+      "closing_write": "single_terminal_peer_eof_write_error",
+      "dynamic_window_s": 1.9832,
+      "dynamic_count": 119,
+      "short_host_present_hz": 60.0,
+      "exit_code": 0,
+      "forced": false
+    }
+  ]
+}
