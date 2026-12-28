@@ -5,6 +5,18 @@ their name contains `scrcpy`.**
 
 # scrcpy (v5.2)
 
+### scrcpy Studio cho Windows x64 · Bản thử nghiệm của fork này
+
+[Tải bộ cài từ GitHub Actions](https://github.com/thanhvd1501/scrcpy/actions/workflows/windows-studio.yml)
+
+Đăng nhập GitHub, chọn lần chạy **thành công** gần nhất, rồi tải
+**scrcpy-Studio-Windows-x64** trong mục **Artifacts** (lưu 30 ngày). Giải nén ZIP và chạy
+`scrcpy-Studio-5.2-Windows-x64-Setup.exe`. Bộ cài chưa ký số, đã kèm ADB và OCR,
+chưa kèm mô hình dịch ngoại tuyến.
+
+Người có quyền chạy workflow có thể chọn **Run workflow** để tạo bản mới.
+Xem [hướng dẫn đóng gói](release/windows-studio/README.md).
+
 <img src="app/data/scrcpy.svg" width="128" height="128" alt="scrcpy" align="right" />
 
 _pronounced "**scr**een **c**o**py**"_

@@ -1,0 +1,115 @@
+name: Windows Studio installer
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master, main]
+    paths:
+      - '.github/workflows/windows-studio.yml'
+      - 'release/windows-studio/**'
+      - 'release/local/**'
+      - 'desktop/**'
+      - 'app/**'
+      - 'engine/**'
+      - 'server/**'
+      - 'gradle/**'
+      - '*.gradle'
+      - 'gradle.properties'
+      - 'meson*'
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: zulu
+          java-version: '21'
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Build matching Android server
+        shell: cmd
+        run: |
+          call "%ANDROID_HOME%\cmdline-tools\latest\bin\sdkmanager.bat" "platforms;android-37.2" "build-tools;37.0.0" < nul || exit /b 1
+          call gradlew.bat --no-daemon :server:assembleRelease
+      - name: Build session manager and Windows OCR worker
+        run: |
+          cargo build --locked --manifest-path engine/Cargo.toml --workspace --release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake -S app/ocr-worker -B build-ocr-worker -G "Visual Studio 17 2022" -A x64
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build-ocr-worker --config Release
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-meson
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ffmpeg
+            mingw-w64-ucrt-x86_64-sdl3
+            mingw-w64-ucrt-x86_64-libusb
+            mingw-w64-ucrt-x86_64-qt6-base
+            mingw-w64-ucrt-x86_64-qt6-declarative
+      - name: Compile portable client and standalone Qt app
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          meson setup build-native --buildtype=release -Dcompile_server=false -Dportable=true
+          meson compile -C build-native
+          cp server/build/outputs/apk/release/server-release-unsigned.apk build-native/app/scrcpy-server
+          cmake -S desktop -B build-studio-setup/ui -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DSCRCPY_STUDIO_STANDALONE=ON
+          cmake --build build-studio-setup/ui
+          echo "QT_ROOT=$(cygpath -m /ucrt64)" >> "$GITHUB_ENV"
+      - name: Collect runtime and compile installer
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          if (!(Test-Path $nsis)) { choco install nsis -y --no-progress }
+          $crt = Get-Item "$env:ProgramFiles\Microsoft Visual Studio\2022\Enterprise\VC\Redist\MSVC\*\x64\Microsoft.VC143.CRT" |
+            Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+          if (!$crt) { throw 'Missing x64 VC143 runtime' }
+          $adb = "$env:ANDROID_HOME\platform-tools"
+          $manager = "engine/target/release/scrcpy-session.exe"
+          $ui = "build-studio-setup/ui"
+          python release/local/package.py --toolchain $env:QT_ROOT --native build-native/app/scrcpy.exe `
+            --server build-native/app/scrcpy-server --manager $manager --dashboard "$ui/scrcpy-studio.exe" `
+            --demo "$ui/scrcpy-dashboard-demo.exe" --adb-dir $adb --vcruntime "$crt\vcruntime140.dll" `
+            --cargo-sources "$HOME\.cargo\registry\src"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $runtime = (Get-Item release/local/out/*.zip).FullName
+          python release/windows-studio/package.py --runtime-zip $runtime --qt $env:QT_ROOT --crt $crt `
+            --native build-native/app --manager $manager --nsis $nsis --adb-notice "$adb\NOTICE.txt"
+      - name: Install, verify isolated runtime and uninstall
+        run: |
+          $target = Join-Path $env:RUNNER_TEMP 'Studio test'
+          $setup = (Get-Item release/output/*-Setup.exe).FullName
+          $p = Start-Process $setup -ArgumentList "/S /D=$target" -Wait -PassThru
+          if ($p.ExitCode) { throw "Installer exited with $($p.ExitCode)" }
+          try {
+            python release/windows-studio/verify.py $target
+            if ($LASTEXITCODE) { throw 'Studio verification failed' }
+          } finally {
+            $p = Start-Process "$target\Uninstall.exe" -ArgumentList '/S' -Wait -PassThru
+            if ($p.ExitCode -or (Test-Path "$target\scrcpy-studio.exe")) { throw 'Uninstall failed' }
+          }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: scrcpy-Studio-Windows-x64
+          path: |
+            release/output/*-Setup.exe
+            release/output/*-Setup.exe.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30

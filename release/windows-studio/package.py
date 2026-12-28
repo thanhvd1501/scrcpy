@@ -34,8 +34,11 @@ def check(path: Path, expected: str) -> None:
 def stage_runtime(stage: Path, args: argparse.Namespace) -> None:
     # Take only the runtime from the previous archive, never its old programs,
     # profiles, manifests or launch scripts.
-    check(BASE_ZIP, BASE_SHA256)
-    with zipfile.ZipFile(BASE_ZIP) as z:
+    archive = args.runtime_zip or BASE_ZIP
+    expected = (archive.with_suffix(".zip.sha256").read_text("ascii").split()[0]
+                if args.runtime_zip else BASE_SHA256)
+    check(archive, expected)
+    with zipfile.ZipFile(archive) as z:
         for item in z.infolist():
             rel = Path(item.filename).relative_to(BASE)
             if item.is_dir() or ".." in rel.parts:
@@ -48,17 +51,28 @@ def stage_runtime(stage: Path, args: argparse.Namespace) -> None:
             with z.open(item) as src, dest.open("xb") as out:
                 shutil.copyfileobj(src, out)
 
-    check(args.ffmpeg, FFMPEG_SHA256)
+    # Fresh builds already include the matching swscale dependency via objdump.
+    if not args.runtime_zip:
+        add_legacy_swscale(stage, args.ffmpeg)
+    if args.adb_notice:
+        shutil.copy2(args.adb_notice, stage / "licenses/Android-platform-tools-NOTICE.txt")
+    finish_stage(stage, args)
+
+
+def add_legacy_swscale(stage: Path, archive: Path) -> None:
+    check(archive, FFMPEG_SHA256)
     with tempfile.TemporaryDirectory(dir=WORK) as temp:
         libs = ["avcodec-63.dll", "avformat-63.dll", "avutil-61.dll", "swresample-7.dll"]
         scale = "swscale-10.dll"
-        subprocess.run(["tar.exe", "-xf", args.ffmpeg, "-C", temp,
+        subprocess.run(["tar.exe", "-xf", archive, "-C", temp,
                         *("ucrt64/bin/" + n for n in libs + [scale])], check=True)
         ff = Path(temp) / "ucrt64/bin"
         for lib in libs:
             check(ff / lib, sha(stage / lib))
         shutil.copy2(ff / scale, stage)
 
+
+def finish_stage(stage: Path, args: argparse.Namespace) -> None:
     for dll in ("Qt6Core.dll", "Qt6Quick.dll", "Qt6QuickControls2.dll"):
         check(args.qt / "bin" / dll, sha(stage / dll))
     controls = Path("qml/QtQuick/Controls")
@@ -89,6 +103,8 @@ def write_uninstall(stage: Path, target: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--runtime-zip", type=Path, help="Fresh release/local/package.py output with checksum")
+    parser.add_argument("--adb-notice", type=Path)
     parser.add_argument("--ui", type=Path, default=WORK / "ui")
     parser.add_argument("--qt", type=Path, default=WORK / "toolchain/ucrt64")
     parser.add_argument("--native", type=Path, default=ROOT / "build-ocr-multilingual-native/app")
