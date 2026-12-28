@@ -7,6 +7,7 @@
 #include <QStringList>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <functional>
 #include <memory>
 
 class Profiles final : public QObject {
@@ -25,6 +26,7 @@ class Profiles final : public QObject {
     Q_PROPERTY(QString error READ error NOTIFY changed)
     Q_PROPERTY(QString exportJson READ exportJson NOTIFY changed)
     Q_PROPERTY(QStringList presetNames READ presetNames NOTIFY changed)
+    Q_PROPERTY(QVariantList savedProfiles READ savedProfiles NOTIFY changed)
 public:
     explicit Profiles(QString managerPath, QString initialProfilePath,
                       QObject *parent = nullptr);
@@ -44,8 +46,14 @@ public:
     QString error() const { return m_error; }
     QString exportJson() const { return m_exportJson; }
     QStringList presetNames() const;
+    QVariantList savedProfiles() const;
 
     void setCatalog(const QStringList &paths);
+    // Only an explicitly managed directory is deletable; --profile imports
+    // outside the application's normal data directory are never eligible.
+    void setDeletionScope(QString directory, std::function<bool(const QString &)> profileInUse);
+    Q_INVOKABLE QString deletionBlockReason(const QString &path) const;
+    Q_INVOKABLE bool deleteSavedProfile(const QString &path);
     Q_INVOKABLE void applyPreset(int index);
     Q_INVOKABLE void setDraft(QString binary, QString recordDir, int fps, int bitrate,
                               QString codec, bool audioOnly);
@@ -64,6 +72,8 @@ private:
     QString m_managerPath;
     QString m_profilePath;
     QString m_saveDir;
+    QString m_managedDir;
+    std::function<bool(const QString &)> m_profileInUse;
     QStringList m_catalog;
     QJsonObject m_doc, m_saved;
     bool m_loaded = false;
@@ -78,6 +88,7 @@ private:
     QString m_failure;
 
     static QString issue(const QJsonObject &obj);
+    bool managedFile(const QString &path) const;
     static QByteArray read(const QString &path, QString *error);
     static QJsonObject parse(const QByteArray &bytes, QString *error);
     static bool write(const QString &path, const QByteArray &bytes);

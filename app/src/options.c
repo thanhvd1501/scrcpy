@@ -4,6 +4,7 @@
 
 const struct scrcpy_options scrcpy_options_default = {
     .serial = NULL,
+    .ocr_worker = NULL,
     .crop = NULL,
     .record_filename = NULL,
     .present_samples_filename = NULL,
@@ -85,6 +86,8 @@ const struct scrcpy_options scrcpy_options_default = {
 #endif
     .show_touches = false,
     .fullscreen = false,
+    .presentation = false,
+    .presentation_display = 0,
     .always_on_top = false,
     .control = true,
     .video_playback = true,
@@ -166,4 +169,30 @@ sc_orientation_apply(enum sc_orientation src, enum sc_orientation transform) {
     unsigned result_rotation = (transform_rotation + src_rotation) % 4;
     enum sc_orientation result = result_hflip | result_rotation;
     return result;
+}
+
+bool
+sc_presentation_allowed(const struct scrcpy_options *opts) {
+#ifdef _WIN32
+    if (!opts->video || !opts->video_playback || !opts->window
+            || opts->video_source != SC_VIDEO_SOURCE_DISPLAY
+            || opts->record_filename || opts->list) {
+        return false;
+    }
+#ifdef HAVE_V4L2
+    if (opts->v4l2_device) {
+        return false;
+    }
+#endif
+#ifdef HAVE_USB
+    if (opts->otg) {
+        return false;
+    }
+#endif
+    return true;
+#else
+    (void) opts;
+    // First version is validated on Windows. No claim of support elsewhere.
+    return false;
+#endif
 }

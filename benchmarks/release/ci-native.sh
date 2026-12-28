@@ -8,7 +8,7 @@ export SDL_VIDEODRIVER=dummy
 export SDL_AUDIODRIVER=dummy
 printf 'Meson: '; meson --version
 printf 'Ninja: '; ninja --version
-for lib in libavformat libavcodec libavutil libswresample sdl3 libusb-1.0; do
+for lib in libavformat libavcodec libavutil libswresample libswscale sdl3 libusb-1.0; do
   printf '%s: ' "$lib"
   pkg-config --modversion "$lib"
 done

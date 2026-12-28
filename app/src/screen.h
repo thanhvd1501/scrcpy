@@ -18,6 +18,8 @@
 #include "input_manager.h"
 #include "mouse_capture.h"
 #include "options.h"
+#include "ocr/protocol.h"
+#include "presentation/geometry.h"
 #include "texture.h"
 #include "trait/key_processor.h"
 #include "trait/frame_sink.h"
@@ -40,6 +42,38 @@ struct sc_screen {
     bool window_aspect_ratio_lock;
     bool flex_display;
 
+    // Main/UI thread only, except the immutable allowed flag read by the sink.
+    struct sc_presentation *presentation;
+    bool presentation_allowed;
+    bool presentation_open_requested;
+    bool presentation_used;
+    uint32_t presentation_display;
+    uint32_t presentation_epoch;
+    bool presentation_epoch_valid;
+    uint8_t presentation_shortcut_keys;
+
+    // Manual local OCR only; no additional decoder frame reference retained.
+    const char *ocr_worker; // immutable, owned by options
+    struct sc_ocr_host *ocr_host;
+    struct sc_ocr_result_window *ocr_window;
+    struct sc_ocr_identity ocr_expected;
+    struct sc_pg_geometry ocr_geometry;
+    struct sc_pg_rect ocr_roi;
+    struct sc_pg_point ocr_start;
+    uint64_t ocr_session, ocr_revision, ocr_request;
+    uint32_t ocr_epoch;
+    uint32_t ocr_swallow_buttons;
+    int ocr_action;
+    bool ocr_action_pending;
+    bool ocr_frame_valid;
+    bool ocr_selecting;
+    bool ocr_dragging;
+    bool ocr_drag_valid;
+    bool ocr_roi_valid;
+    bool ocr_shortcut_held;
+    bool ocr_settings_shortcut_held;
+    bool ocr_escape_held;
+
     struct sc_controller *controller;
 
     struct sc_screen_bg_color {
@@ -60,6 +94,7 @@ struct sc_screen {
     const char *session_ready; // one-shot, main thread only
     struct sc_session_metrics *session_metrics; // optional, immutable
     uint32_t pending_epoch; // the epoch of fb's pending frame, under mutex
+    uint32_t ocr_source_epoch; // latest source epoch, under mutex
     uint32_t resume_epoch; // the epoch of resume_frame, UI thread only
     // When true, a frame size change must not cause the window to be resized
     bool prevent_auto_resize; // protected by mutex
@@ -123,6 +158,10 @@ struct sc_screen_params {
     bool video;
     bool camera;
     bool flex_display;
+    bool presentation_allowed;
+    bool presentation_open;
+    uint32_t presentation_display;
+    const char *ocr_worker;
 
     struct sc_controller *controller;
     struct sc_file_pusher *fp;

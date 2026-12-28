@@ -1,5 +1,6 @@
 use crate::{
     device::{available, Device},
+    profiler::{AndroidPool, Profiler, CAPABILITIES},
     profiles::Profile,
     protocol::{error, event},
 };
@@ -112,6 +113,8 @@ struct Worker {
     metrics: NativeMetrics,
     recording: Option<PathBuf>,
     generation: u64,
+    start_ms: u64,
+    profiler: Option<Profiler>,
 }
 impl Drop for Worker {
     fn drop(&mut self) {
@@ -144,7 +147,7 @@ impl Session {
     }
     fn state(&mut self, state: State, reason: &str, out: &mut Vec<Value>) {
         self.state = state;
-        out.push(self.emit("state_changed",json!({"state":state.label(),"generation":self.generation,"reason":reason,"retry_attempt":self.attempts})));
+        out.push(self.emit("state_changed",json!({"state":state.label(),"generation":self.generation,"reason":reason,"retry_attempt":self.attempts,"capabilities":CAPABILITIES})));
     }
     fn fail(&self, code: &str, out: &mut Vec<Value>) {
         out.push(self.emit("error", json!({"code":code,"generation":self.generation})))
@@ -159,6 +162,11 @@ impl Session {
                 self.state(State::Idle, "invalid_profile", out);
                 return;
             }
+        }
+        if self.record && self.profile.presentation_enabled() {
+            self.fail("presentation_record_conflict", out);
+            self.state(State::Idle, "presentation_record_conflict", out);
+            return;
         }
         let result = (|| -> io::Result<Worker> {
             let ipc = Builder::new().prefix("scrcpy-session-").tempdir()?;
@@ -198,6 +206,8 @@ impl Session {
                 metrics: NativeMetrics::default(),
                 recording,
                 generation: self.generation,
+                start_ms: now,
+                profiler: None,
             })
         })();
         match result {
@@ -244,6 +254,7 @@ impl Session {
     fn stop(&mut self, now: u64, why: &'static str, out: &mut Vec<Value>) {
         if let Some(w) = &mut self.worker {
             if self.state != State::Stopping {
+                w.profiler = None;
                 drop(w.child.stdin.take());
                 self.deadline = now + GRACE;
                 self.terminal = why;
@@ -363,6 +374,7 @@ pub struct Manager {
     adb: PathBuf,
     next: u64,
     seed: u64,
+    android_pool: AndroidPool,
 }
 impl Manager {
     pub fn new(profile: Profile, profile_path: PathBuf, adb: PathBuf) -> Self {
@@ -377,6 +389,7 @@ impl Manager {
             sessions: BTreeMap::new(),
             next: 0,
             seed,
+            android_pool: AndroidPool::default(),
         }
     }
     pub fn request(
@@ -391,12 +404,20 @@ impl Manager {
         let err = |why| vec![error(r, id, why)];
         if x.kind == "list" {
             return if let Ok(ds) = ds {
-                vec![event(r, id, "devices", json!({"devices":ds}))]
+                vec![event(
+                    r,
+                    id,
+                    "devices",
+                    json!({"devices":ds,"capabilities":CAPABILITIES}),
+                )]
             } else {
                 err(ds.unwrap_err())
             };
         }
         if x.kind == "start" {
+            if x.record && self.profile.presentation_enabled() {
+                return err("presentation_record_conflict");
+            }
             let Some(serial) = x.serial.as_deref() else {
                 return err("serial_required");
             };
@@ -501,13 +522,30 @@ impl Manager {
                 } else {
                     None
                 };
-                let fields = json!({
+                let mut fields = json!({
+                    "capabilities": CAPABILITIES,
                     "state": s.state.label(), "generation": s.generation, "attempts": s.attempts,
                     "pid": s.worker.as_ref().map(|w| w.child.id()), "streaming_ms": streaming_ms, "retry_in_ms": retry_in_ms,
                     "codec_actual": measured.and_then(|(m, _)| m.codec.as_deref()),
                     "fps_actual": measured.map(|(m, _)| m.fps()),
                     "sample_age_ms": measured.map(|(_, age)| age)
                 });
+                if let Some(w) = &mut s.worker {
+                    if x.profiler == Some(true)
+                        && matches!(s.state, State::Opening | State::Streaming)
+                    {
+                        let p = w
+                            .profiler
+                            .get_or_insert_with(|| Profiler::new(w.generation, w.start_ms, now));
+                        p.renew(now);
+                        if let Some(snapshot) = p.snapshot() {
+                            fields["profiler"] = snapshot.clone();
+                        }
+                    } else {
+                        // Legacy and explicit-off requests keep the old path unchanged.
+                        w.profiler = None;
+                    }
+                }
                 out.push(event(r, id, "metrics", fields));
             }
             _ => return err("unknown_command"),
@@ -518,7 +556,56 @@ impl Manager {
         let mut out = vec![];
         for s in self.sessions.values_mut() {
             s.tick(&self.adb, ds, now, &mut out);
+            if let Some(w) = &mut s.worker {
+                if w.profiler.as_ref().is_some_and(|p| !p.enabled(now))
+                    || !matches!(s.state, State::Opening | State::Streaming)
+                {
+                    w.profiler = None;
+                }
+            }
         }
+        for completed in self.android_pool.reap() {
+            // No sample from a cancelled process, old generation or expired lease can enter a new session.
+            if let Some(p) =
+                self.sessions.values_mut().find_map(|s| {
+                    if s.serial != completed.serial {
+                        return None;
+                    }
+                    s.worker.as_mut()?.profiler.as_mut().filter(|p| {
+                        p.generation == completed.generation && p.token == completed.token
+                    })
+                })
+            {
+                p.accept_android(completed, now);
+            }
+        }
+        let mut owners = Vec::new();
+        for s in self.sessions.values_mut() {
+            let ok = ds.is_ok_and(|devices| available(devices, &s.serial).is_ok());
+            let Some(w) = &mut s.worker else { continue };
+            let Some(p) = &mut w.profiler else { continue };
+            let fps = if s.state == State::Streaming && !s.profile.audio_only {
+                w.metrics
+                    .received
+                    .as_ref()
+                    .map(|(m, at)| (m.fps(), now.saturating_sub(*at)))
+            } else {
+                None
+            };
+            if ok {
+                owners.push((s.serial.clone(), p.generation, p.token));
+            }
+            p.poll_snapshot(
+                w.child.id(),
+                now,
+                fps,
+                s.profile.fps,
+                s.profile.audio_only,
+                ok,
+            );
+            p.poll_android(&mut self.android_pool, &self.adb, &s.serial, now, ok);
+        }
+        self.android_pool.retain(&owners);
         out
     }
     pub fn close(&mut self, now: u64) {
@@ -526,6 +613,7 @@ impl Manager {
             s.auto = false;
             s.stop(now, "dashboard_closed", &mut vec![]);
         }
+        self.android_pool.retain(&[]);
     }
     pub fn active(&self) -> bool {
         self.sessions.values().any(|s| s.worker.is_some())
@@ -604,6 +692,40 @@ mod state_tests {
         m.request(req("stop"), Ok(&[]), at);
         assert!(m.tick(Ok(&[]), at).is_empty());
         assert_eq!(m.sessions["desk"].state, State::Idle);
+    }
+    #[test]
+    fn raw_record_and_presentation_never_spawn_even_after_profile_reload() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, ds) = make(d.path());
+        let mut draft = m.profile.clone();
+        draft.session_options.presentation = true;
+        draft.save(&m.profile_path).unwrap();
+        let req = serde_json::from_value(json!({
+            "version":1,"request_id":"r","session_id":"secure","type":"start",
+            "serial":"stable","record":true
+        }))
+        .unwrap();
+        let events = m.request(req, Ok(&ds), 0);
+        assert!(events
+            .iter()
+            .any(|v| v["code"] == "presentation_record_conflict"));
+        assert!(!m.active());
+        assert!(!fs::read_dir(d.path()).unwrap().any(|e| e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("scrcpy-take-")));
+        m.profile = draft;
+        let req = serde_json::from_value(json!({
+            "version":1,"request_id":"r2","session_id":"other","type":"start",
+            "serial":"stable","record":true
+        }))
+        .unwrap();
+        assert_eq!(
+            m.request(req, Ok(&ds), 100)[0]["code"],
+            "presentation_record_conflict"
+        );
+        assert!(!m.active());
     }
     #[test]
     fn native_metrics_valid_bounded_fresh_and_monotonic() {

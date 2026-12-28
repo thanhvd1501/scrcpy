@@ -4,6 +4,9 @@ Mở AI coding agent tại thư mục gốc của repo. Gửi một trong các l
 
 | Mục đích | Lệnh gửi cho AI |
 |---|---|
+| [Performance Profiler](09-performance-profiler.prompt.md) | `Đọc và thực hiện prompt/09-performance-profiler.prompt.md.` |
+| [Presentation Mode](10-presentation-mode.prompt.md) | `Đọc và thực hiện prompt/10-presentation-mode.prompt.md.` |
+| [OCR + Translation](11-ocr-translation.prompt.md) | `Đọc và thực hiện prompt/11-ocr-translation.prompt.md.` |
 | [Bắt đầu nâng cấp scrcpy](prompt.md) | `Đọc và thực hiện prompt/prompt.md.` |
 | [Tiếp tục phiên trước](continue.prompt.md) | `Đọc và thực hiện prompt/continue.prompt.md.` |
 | [Đo hiệu năng](01-benchmark.prompt.md) | `Đọc và thực hiện prompt/01-benchmark.prompt.md.` |

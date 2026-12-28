@@ -29,6 +29,8 @@ int fixture(const QString &profile) {
     QHash<QString, QString> serials;
     QHash<QString, bool> streams;
     QHash<QString, qint64> generations;
+    const bool capable=profile.contains("profiler-capable");
+    QHash<QString,qint64> profilerSeq;
     bool first = true;
     int lists = 0;
     std::string line;
@@ -44,6 +46,7 @@ int fixture(const QString &profile) {
             auto v = event("state_changed");
             v.insert("generation", generations.value(sid));
             v.insert("state", name);
+            if(capable) v.insert("capabilities",QJsonArray{"profiler_v1"});
             v.insert("retry_attempt", 0);
             output(v);
         };
@@ -54,6 +57,7 @@ int fixture(const QString &profile) {
                 std::cout << "{not json}\n" << std::string(17000, 'A') << '\n' << std::flush;
             }
             auto v = event("devices");
+            if(capable) v.insert("capabilities",QJsonArray{"profiler_v1"});
             v.insert("devices", QJsonArray{
                 QJsonObject{{"serial", "same-model-1"}, {"state", "device"}, {"model", QString(300, QChar('X'))}},
                 QJsonObject{{"serial", "same-model-2"},
@@ -94,7 +98,14 @@ int fixture(const QString &profile) {
             state("opening");
             state("streaming");
         } else if (type == "get_metrics") {
+            if (!capable && obj.contains("profiler")) return 17; // strict historical manager
             auto v = event("metrics");
+            if (capable) v.insert("capabilities",QJsonArray{"profiler_v1"});
+            if (capable && obj.value("profiler").toBool()) {
+                const qint64 seq=++profilerSeq[sid];
+                v.insert("profiler",QJsonObject{{"generation",generations.value(sid)},{"seq",seq},{"elapsed_ms",seq*1000},
+                    {"metrics",QJsonArray{QJsonObject{{"key","fps"},{"unit","fps"},{"status","ok"},{"value",0},{"age_ms",0}}}}});
+            }
             v.insert("generation", generations.value(sid));
             v.insert("state", streams.value(sid) ? "streaming" : "idle");
             v.insert("attempts", 2);
@@ -140,6 +151,7 @@ private slots:
     void twoManagers();
     void abnormalChildExit();
     void offlineBetweenActions();
+    void profilerOnlyCapableOwner();
 };
 
 void BridgeTest::twoManagers() {
@@ -154,19 +166,27 @@ void BridgeTest::twoManagers() {
     bridge.configure(exe, exe, p);
     QTRY_COMPARE_WITH_TIMEOUT(bridge.devices().size(), 5, 5000);
     QVERIFY(bridge.connected());
+    QVERIFY(bridge.profileInUse(p));
+    QVERIFY(!bridge.profileInUse(q));
     QVERIFY(errors.count() >= 2);  // malformed and overlong line, then recovery
     QCOMPARE(row(bridge, "locked").value("state").toString(), QString("unauthorized"));
     QCOMPARE(row(bridge, "offline").value("state").toString(), QString("offline"));
     bridge.startSession("locked", p, false, false);
     QVERIFY(!bridge.anySessionsActive());
+    bridge.profiler()->setSerial("same-model-1");
+    bridge.profiler()->setEnabled(true);
+    QVERIFY(!bridge.profiler()->available());
     bridge.startSession("same-model-1", p, true, true);
     bridge.startSession("same-model-2", q, false, true);
     QVERIFY(bridge.anySessionsActive());
+    QVERIFY(bridge.profileInUse(q));
     QTRY_COMPARE_WITH_TIMEOUT(row(bridge, "same-model-1").value("sessionState").toString(), QString("streaming"), 5000);
     QTRY_COMPARE_WITH_TIMEOUT(row(bridge, "same-model-2").value("sessionState").toString(), QString("streaming"), 5000);
     QTRY_COMPARE_WITH_TIMEOUT(row(bridge, "same-model-1").value("codecActual").toString(), QString("h265"), 5000);
     QCOMPARE(row(bridge, "same-model-1").value("codecConfigured").toString(), QString("h264"));
     QCOMPARE(row(bridge, "same-model-1").value("fpsActual").toDouble(), 46.5);
+    QVERIFY(!bridge.profiler()->available());
+    QCOMPARE(bridge.profiler()->sampleCount(),0);
     QCOMPARE(row(bridge, "same-model-1").value("fpsConfigured").toInt(), 60);
     QCOMPARE(row(bridge, "same-model-1").value("generation").toString(), QString("4294967297"));
     QVERIFY(row(bridge, "same-model-1").value("recording").toBool());
@@ -222,6 +242,37 @@ void BridgeTest::offlineBetweenActions() {
     QCOMPARE(bridge.error(), QString("device_not_available"));
     bridge.shutdown();
     QTRY_COMPARE_WITH_TIMEOUT(closed.count(), 1, 5000);
+}
+
+void BridgeTest::profilerOnlyCapableOwner() {
+    QTemporaryDir dir; QVERIFY(dir.isValid());
+    const auto old=profile(dir,"old-manager");
+    const auto capable=profile(dir,"profiler-capable");
+    const auto exe=QCoreApplication::applicationFilePath();
+    SessionBridge bridge;
+    QSignalSpy closed(&bridge,&SessionBridge::shutdownFinished);
+    bridge.configure(exe,exe,old);
+    QTRY_COMPARE_WITH_TIMEOUT(bridge.devices().size(),5,5000);
+    bridge.profiler()->setSerial("same-model-1");
+    bridge.profiler()->setEnabled(true);
+    bridge.startSession("same-model-1",old,false,false);
+    bridge.startSession("same-model-2",capable,false,false);
+    QTRY_COMPARE(row(bridge,"same-model-2").value("sessionState").toString(),QString("streaming"));
+    QVERIFY(!bridge.profiler()->available());
+    bridge.profiler()->setSerial("same-model-2");
+    QTRY_VERIFY(bridge.profiler()->available());
+    QTRY_VERIFY_WITH_TIMEOUT(bridge.profiler()->sampleCount()>0,3000);
+    QCOMPARE(bridge.profiler()->latest().first().toMap().value("value").toDouble(),0.);
+    QVERIFY(bridge.connected());
+    bridge.profiler()->setEnabled(false);
+    const int count=bridge.profiler()->sampleCount();
+    QTest::qWait(600);
+    QCOMPARE(bridge.profiler()->sampleCount(),count);
+    bridge.stopSession("same-model-2");
+    QTRY_COMPARE(row(bridge,"same-model-2").value("sessionState").toString(),QString("idle"));
+    QVERIFY(bridge.anySessionsActive());
+    bridge.shutdown();
+    QTRY_COMPARE_WITH_TIMEOUT(closed.count(),1,5000);
 }
 
 int main(int argc, char **argv) {

@@ -23,13 +23,16 @@ fi
 mkdir -p "$BUILD_DIR/$PROJECT_DIR"
 cd "$BUILD_DIR/$PROJECT_DIR"
 
-if [[ -d "$DIRNAME" ]]
+# Preserve existing dependency build directories, but do not reuse a
+# configuration made before libswscale was enabled for presentation.
+FFMPEG_BUILD_VARIANT="$DIRNAME-swscale"
+if [[ -d "$FFMPEG_BUILD_VARIANT" ]]
 then
-    echo "'$PWD/$DIRNAME' already exists, not reconfigured"
-    cd "$DIRNAME"
+    echo "'$PWD/$FFMPEG_BUILD_VARIANT' already exists, not reconfigured"
+    cd "$FFMPEG_BUILD_VARIANT"
 else
-    mkdir "$DIRNAME"
-    cd "$DIRNAME"
+    mkdir "$FFMPEG_BUILD_VARIANT"
+    cd "$FFMPEG_BUILD_VARIANT"
 
     if [[ "$HOST" == win* ]]
     then
@@ -51,13 +54,13 @@ else
         --extra-cflags="-O2 -fPIC"
         --disable-programs
         --disable-doc
-        --disable-swscale
         --disable-avfilter
         --disable-network
         --disable-everything
         --disable-vulkan
         --disable-vdpau
         --enable-swresample
+        --enable-swscale
         --enable-libdav1d
         --enable-decoder=h264
         --enable-decoder=hevc

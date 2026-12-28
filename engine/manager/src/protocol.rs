@@ -18,6 +18,9 @@ pub struct Request {
     pub record: bool,
     #[serde(default)]
     pub auto_retry: bool,
+    /// Negotiated JSONL v1 extension; omitted by old clients.
+    #[serde(default)]
+    pub profiler: Option<bool>,
 }
 
 pub fn id_ok(s: &str) -> bool {
@@ -89,6 +92,9 @@ pub fn parse(raw: &[u8]) -> Result<Request, Value> {
         return Err(error(r, s, "unknown_command"));
     }
     if x.kind != "start" && (x.serial.is_some() || x.record || x.auto_retry) {
+        return Err(error(r, s, "invalid_request"));
+    }
+    if x.kind != "get_metrics" && x.profiler.is_some() {
         return Err(error(r, s, "invalid_request"));
     }
     Ok(x)

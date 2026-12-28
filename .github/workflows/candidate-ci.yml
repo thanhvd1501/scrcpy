@@ -29,7 +29,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y meson ninja-build nasm ffmpeg libavcodec-dev \
-            libavdevice-dev libavformat-dev libavutil-dev libswresample-dev \
+            libavdevice-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev \
             libusb-1.0-0-dev libv4l-dev libva-dev libdrm-dev libgbm-dev \
             libasound2-dev libpulse-dev libaudio-dev libfribidi-dev \
             libjack-dev libsndio-dev libx11-dev libxext-dev libxrandr-dev \

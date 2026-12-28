@@ -1,13 +1,21 @@
 #include "profiles.h"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QRegularExpression>
 #include <QSet>
 #include <QUuid>
 #include <utility>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#include <tlhelp32.h>
+#else
+#include <sys/stat.h>
+#endif
 
 namespace {
 bool localAbsolute(const QString &s) {
@@ -26,8 +34,107 @@ bool executable(const QString &path) {
 bool integer(const QJsonValue &v, int lo, int hi) {
     return v.isDouble() && v.toInt(lo - 1) >= lo && v.toInt(lo - 1) <= hi;
 }
+bool samePath(const QString &a, const QString &b) {
+#ifdef Q_OS_WIN
+    return QDir::fromNativeSeparators(a).compare(QDir::fromNativeSeparators(b), Qt::CaseInsensitive) == 0;
+#else
+    return a == b;
+#endif
+}
+bool plainDirectory(const QString &dir) {
+    if (!localAbsolute(dir) || !samePath(QDir::cleanPath(dir), dir)) return false;
+    const QFileInfo info(dir);
+    if (!info.isDir() || info.isSymLink() || info.isJunction() || !samePath(info.canonicalFilePath(), dir))
+        return false;
+#ifdef Q_OS_WIN
+    const auto native = QDir::toNativeSeparators(dir);
+    const DWORD attrs = GetFileAttributesW(reinterpret_cast<LPCWSTR>(native.utf16()));
+    return attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_REPARSE_POINT);
+#else
+    return true;
+#endif
+}
+bool savedFilename(const QString &name) {
+    // Exactly the immutable filenames produced by Profiles::save(), not arbitrary JSON.
+    static const QRegularExpression generated(QStringLiteral(
+        "^profile-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\\.json$"));
+    return generated.match(name).hasMatch();
+}
+bool safeRegularFile(const QString &path, bool remove) {
+    const QFileInfo info(path);
+    if (!info.isFile() || info.isSymLink() || info.isJunction() || info.isShortcut()
+        || !samePath(info.canonicalFilePath(), path)) return false;
+#ifdef Q_OS_WIN
+    // Open without following a final reparse point; verify file identity and
+    // resolved path. When deleting, mark the verified HANDLE for deletion,
+    // rather than resolving an untrusted path again via DeleteFile.
+    const auto native = QDir::toNativeSeparators(path);
+    const HANDLE h = CreateFileW(reinterpret_cast<LPCWSTR>(native.utf16()),
+        FILE_READ_ATTRIBUTES | (remove ? DELETE : 0),
+        FILE_SHARE_READ | FILE_SHARE_WRITE | (remove ? 0 : FILE_SHARE_DELETE),
+        nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    BY_HANDLE_FILE_INFORMATION attrs{};
+    bool ok = GetFileType(h) == FILE_TYPE_DISK && GetFileInformationByHandle(h, &attrs)
+        && !(attrs.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE))
+        && attrs.nNumberOfLinks == 1;
+    if (ok) {
+        // VOLUME_NAME_DOS | FILE_NAME_NORMALIZED (both zero).
+        wchar_t resolved[32768];
+        const auto size = GetFinalPathNameByHandleW(h, resolved, DWORD(sizeof(resolved) / sizeof(resolved[0])), 0);
+        ok = size > 0 && size < sizeof(resolved) / sizeof(resolved[0]);
+        if (ok) {
+            QString finalPath = QDir::fromNativeSeparators(QString::fromWCharArray(resolved, int(size)));
+            if (finalPath.startsWith(QStringLiteral("//?/UNC/"), Qt::CaseInsensitive)) finalPath = QStringLiteral("//") + finalPath.mid(8);
+            else if (finalPath.startsWith(QStringLiteral("//?/"))) finalPath = finalPath.mid(4);
+            ok = samePath(finalPath, path);
+        }
+    }
+    if (ok && remove) {
+        FILE_DISPOSITION_INFO disposition{};
+        disposition.DeleteFile = TRUE;
+        ok = SetFileInformationByHandle(h, FileDispositionInfo, &disposition, sizeof(disposition));
+    }
+    CloseHandle(h);
+    return ok;
+#else
+    struct stat attrs{};
+    const auto native = QFile::encodeName(path);
+    if (::lstat(native.constData(), &attrs) || !S_ISREG(attrs.st_mode) || attrs.st_nlink != 1) return false;
+    return !remove || QFile::remove(path);
+#endif
+}
+#ifdef Q_OS_WIN
+bool anotherDashboardOpen() {
+    // The supplied dashboard executable is the only program that manages
+    // these shared profiles. Older copies may not use an interprocess lock,
+    // so conservatively protect files whenever another dashboard is open.
+    // Do not open, inspect command lines, or terminate any other process.
+    if (QFileInfo(QCoreApplication::applicationFilePath()).fileName().compare(
+            QStringLiteral("scrcpy-dashboard.exe"), Qt::CaseInsensitive) != 0)
+        return false; // Synthetic tst_profiles executable uses isolated dirs.
+    const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) return true; // Fail closed.
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    bool ok = Process32FirstW(snapshot, &entry);
+    bool blocked = !ok;
+    while (ok) {
+        if (entry.th32ProcessID != GetCurrentProcessId()
+            && QString::fromWCharArray(entry.szExeFile).compare(
+                QStringLiteral("scrcpy-dashboard.exe"), Qt::CaseInsensitive) == 0) {
+            blocked = true;
+            break;
+        }
+        ok = Process32NextW(snapshot, &entry);
+        if (!ok && GetLastError() != ERROR_NO_MORE_FILES) blocked = true;
+    }
+    CloseHandle(snapshot);
+    return blocked;
+}
+#endif
 const QSet<QString> deviceOptions{"turn_screen_off", "stay_awake", "power_off_on_close", "show_touches"};
-const QSet<QString> sessionKeys = deviceOptions | QSet<QString>{"no_control", "fullscreen", "always_on_top"};
+const QSet<QString> sessionKeys = deviceOptions | QSet<QString>{"no_control", "fullscreen", "always_on_top", "presentation", "software_decode"};
 const QStringList builtins{"Tương tác · H.264", "Tần số cao · H.264",
                            "Chất lượng · H.265", "Chỉ âm thanh"};
 }
@@ -107,6 +214,59 @@ void Profiles::setCatalog(const QStringList &paths) {
         if (localAbsolute(p) && !m_catalog.contains(p)) m_catalog.append(p);
     }
     emit changed();
+}
+void Profiles::setDeletionScope(QString directory, std::function<bool(const QString &)> profileInUse) {
+    directory = QDir::fromNativeSeparators(directory);
+    m_managedDir = plainDirectory(directory) ? directory : QString();
+    m_profileInUse = std::move(profileInUse);
+    emit changed();
+}
+bool Profiles::managedFile(const QString &path) const {
+    if (m_managedDir.isEmpty() || !m_profileInUse || !m_catalog.contains(path)
+        || !localAbsolute(path) || !samePath(QDir::cleanPath(path), path)
+        || !plainDirectory(m_managedDir)) return false;
+    const QFileInfo info(path);
+    if (!samePath(info.absolutePath(), m_managedDir) || !savedFilename(info.fileName())) return false;
+    return safeRegularFile(path, false);
+}
+QVariantList Profiles::savedProfiles() const {
+    QVariantList result;
+    for (const auto &path : m_catalog) {
+        if (!managedFile(path)) continue;
+        result.append(QVariantMap{{"name", QFileInfo(path).completeBaseName()}, {"path", path}});
+    }
+    return result;
+}
+QString Profiles::deletionBlockReason(const QString &path) const {
+    if (busy()) return tr("Đang xử lý profile khác, vui lòng đợi.");
+    if (!managedFile(path)) return tr("Chỉ có thể xóa profile đã lưu trong thư mục của ứng dụng, không xóa mẫu có sẵn hoặc tệp bên ngoài.");
+    if (samePath(path, m_profilePath) || samePath(QFileInfo(path).canonicalFilePath(), QFileInfo(m_profilePath).canonicalFilePath()))
+        return tr("Hãy chọn mẫu thiết lập khác trước khi xóa profile đang chọn.");
+    if (m_profileInUse(path))
+        return tr("Profile đang được bộ quản lý phiên sử dụng. Hãy dừng phiên, chọn mẫu khác và mở lại ứng dụng trước khi xóa.");
+    return {};
+}
+bool Profiles::deleteSavedProfile(const QString &path) {
+    const auto reason = deletionBlockReason(path);
+    if (!reason.isEmpty()) { fail(reason); return false; }
+#ifdef Q_OS_WIN
+    // Only snapshot process names at actual confirmation, never from a QML
+    // binding reevaluated on every published session/metrics update.
+    if (anotherDashboardOpen()) {
+        fail(tr("Đóng các cửa sổ scrcpy Studio khác trước khi xóa để không làm ảnh hưởng đến phiên của chúng."));
+        return false;
+    }
+#endif
+    // Synchronous, revalidated on confirmation; no manager command or change
+    // to the currently selected/edited profile, recordings or device settings.
+    if (!safeRegularFile(path, true)) {
+        fail(tr("Không thể xóa profile đã chọn. Tệp có thể đã thay đổi hoặc đang được chương trình khác sử dụng."));
+        return false;
+    }
+    m_catalog.removeAll(path);
+    m_error.clear();
+    emit changed();
+    return true;
 }
 QByteArray Profiles::read(const QString &path, QString *error) {
     QFile file(path);
@@ -244,6 +404,10 @@ void Profiles::save() {
 }
 void Profiles::exportArgs(QString serial, bool recording) {
     if (busy()) return;
+    if (recording && !audioOnly() && sessionOptions().value("presentation").toBool()) {
+        fail(tr("Không thể ghi hình gốc cùng chế độ trình chiếu. Tắt ghi hoặc chọn profile khác."));
+        return;
+    }
     if (!valid() || dirty() || serial.isEmpty() || serial.size() > 1024) {
         fail(tr("Chọn thiết bị và lưu profile hợp lệ trước khi xuất argv."));
         return;

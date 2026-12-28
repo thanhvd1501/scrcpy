@@ -3,13 +3,20 @@
 #include "session_metrics.h"
 
 #include <assert.h>
+#include <limits.h>
+#include <math.h>
 #include <string.h>
 #include <SDL3/SDL.h>
+#include <libavutil/pixdesc.h>
 
 #include "events.h"
 #include "icon.h"
 #include "options.h"
+#include "ocr/frame.h"
+#include "ocr/host.h"
+#include "ocr/result_window.h"
 #include "present_samples.h"
+#include "presentation/presentation.h"
 #include "telemetry_frame.h"
 #include "util/log.h"
 #include "util/sdl.h"
@@ -17,6 +24,91 @@
 #define DISPLAY_MARGINS 96
 
 #define DOWNCAST(SINK) container_of(SINK, struct sc_screen, frame_sink)
+
+static bool
+sc_screen_render(struct sc_screen *screen, bool update_content_rect);
+
+static void
+sc_screen_ocr_reset(struct sc_screen *screen, bool lose_frame) {
+    if (++screen->ocr_revision == 0) ++screen->ocr_revision;
+    screen->ocr_expected = (struct sc_ocr_identity) {0};
+    screen->ocr_action_pending = false;
+    screen->ocr_selecting = screen->ocr_dragging = false;
+    screen->ocr_drag_valid = screen->ocr_roi_valid = false;
+    if (lose_frame) screen->ocr_frame_valid = false;
+    if (screen->ocr_host) sc_ocr_host_cancel(screen->ocr_host);
+    if (screen->ocr_window) sc_ocr_result_window_hide(screen->ocr_window);
+    // Preserve swallowed mouse presses until their physical release, even if
+    // an interrupted selection has already been canceled.
+}
+
+static void
+sc_screen_ocr_destroy(struct sc_screen *screen) {
+    sc_screen_ocr_reset(screen, true);
+    if (screen->ocr_window) {
+        sc_ocr_result_window_destroy(screen->ocr_window);
+        screen->ocr_window = NULL;
+    }
+    if (screen->ocr_host) {
+        sc_ocr_host_destroy(screen->ocr_host);
+        screen->ocr_host = NULL;
+    }
+}
+
+static bool
+sc_screen_ocr_epoch_current(struct sc_screen *screen, uint32_t epoch) {
+    sc_mutex_lock(&screen->mutex);
+    bool current = screen->ocr_source_epoch == epoch;
+    sc_mutex_unlock(&screen->mutex);
+    return current;
+}
+
+static void
+sc_screen_presentation_close(struct sc_screen *screen) {
+    if (screen->presentation) {
+        sc_presentation_close(screen->presentation);
+        screen->presentation = NULL;
+    }
+    screen->presentation_epoch_valid = false;
+}
+
+static void
+sc_screen_presentation_invalidate(struct sc_screen *screen) {
+    if (screen->presentation) {
+        sc_presentation_invalidate(screen->presentation);
+        screen->presentation_epoch_valid = false;
+    }
+}
+
+static void
+sc_screen_presentation_open(struct sc_screen *screen) {
+    if (!screen->presentation_allowed || !screen->window_shown
+            || screen->disconnected || screen->presentation_display > INT_MAX) {
+        LOGW("Presentation not available in this session (requires display "
+             "video playback without raw recording or V4L2)");
+        return;
+    }
+    assert(!screen->presentation);
+    // The two modes are mutually exclusive. Revoke all OCR requests/results
+    // before any audience window is created, even if its creation later fails.
+    bool outline = screen->ocr_selecting || screen->ocr_roi_valid;
+    sc_screen_ocr_reset(screen, true);
+    if (screen->ocr_window) {
+        sc_ocr_result_window_destroy(screen->ocr_window);
+        screen->ocr_window = NULL;
+    }
+    if (outline) sc_screen_render(screen, false);
+    screen->presentation_epoch_valid = false;
+    // A failed creation may still leave queued events for destroyed windows.
+    screen->presentation_used = true;
+    screen->presentation = sc_presentation_open(screen->presentation_display,
+                                                 screen->window);
+    // Audience starts black. Only fresh successful video submissions provide
+    // source data; opening never reuses the control window's existing texture.
+    if (!screen->presentation) {
+        LOGW("Could not open presentation mode; control session continues");
+    }
+}
 
 static void
 set_aspect_ratio(struct sc_screen *screen, struct sc_size content_size) {
@@ -280,6 +372,151 @@ sc_screen_update_content_rect(struct sc_screen *screen) {
                          &screen->rect);
 }
 
+static bool
+sc_screen_ocr_source_geometry(struct sc_screen *screen,
+                              const AVFrame *frame, struct sc_pg_geometry *g) {
+    if (!frame || frame->width <= 0 || frame->height <= 0
+            || frame->crop_left >= (size_t) frame->width
+            || frame->crop_right >= (size_t) frame->width - frame->crop_left
+            || frame->crop_top >= (size_t) frame->height
+            || frame->crop_bottom >= (size_t) frame->height - frame->crop_top) {
+        return false;
+    }
+    *g = (struct sc_pg_geometry) {
+        .source_width = frame->width, .source_height = frame->height,
+        .crop_x = frame->crop_left, .crop_y = frame->crop_top,
+        .crop_width = frame->width - frame->crop_left - frame->crop_right,
+        .crop_height = frame->height - frame->crop_top - frame->crop_bottom,
+        .orientation = screen->orientation, .fit = SC_PG_FIT,
+        // Source identity only. Actual drawable DPI is queried on interaction,
+        // not on each decoded frame when OCR is idle.
+        .window_width = 1, .window_height = 1,
+        .drawable_width = 1, .drawable_height = 1,
+        .revision = screen->ocr_revision,
+    };
+    return sc_pg_geometry_valid(g);
+}
+
+static bool
+sc_screen_ocr_same_source(const struct sc_pg_geometry *a,
+                          const struct sc_pg_geometry *b) {
+    return a->source_width == b->source_width && a->source_height == b->source_height
+        && a->crop_x == b->crop_x && a->crop_y == b->crop_y
+        && a->crop_width == b->crop_width && a->crop_height == b->crop_height
+        && a->orientation == b->orientation;
+}
+
+// The legacy control renderer displays the AVFrame's whole pixel rectangle.
+// D02 geometry works in post-crop coordinates. First fit the full frame for
+// the exact control transform, then subtract/validate the actual source crop.
+static bool
+sc_screen_ocr_window_geometry(struct sc_screen *screen, struct sc_pg_geometry *full,
+                              struct sc_pg_rect *d02_rect) {
+    if (!screen->ocr_frame_valid || screen->rect.w <= 0 || screen->rect.h <= 0) {
+        return false;
+    }
+    int ww, wh, dw, dh;
+    if (!SDL_GetWindowSize(screen->window, &ww, &wh)
+            || !SDL_GetRenderOutputSize(screen->renderer, &dw, &dh)
+            || ww <= 0 || wh <= 0 || dw <= 0 || dh <= 0) {
+        return false;
+    }
+    *full = screen->ocr_geometry;
+    full->crop_x = full->crop_y = 0;
+    full->crop_width = full->source_width;
+    full->crop_height = full->source_height;
+    full->window_width = ww;
+    full->window_height = wh;
+    full->drawable_width = dw;
+    full->drawable_height = dh;
+    full->fit = screen->render_fit == SC_RENDER_FIT_STRETCHED ? SC_PG_STRETCH
+              : screen->render_fit == SC_RENDER_FIT_UNSCALED ? SC_PG_UNSCALED
+              : SC_PG_FIT;
+    return sc_pg_content_rect(full, d02_rect);
+}
+
+static bool
+sc_screen_ocr_point(struct sc_screen *screen, float x, float y,
+                     struct sc_pg_point *crop_point) {
+    struct sc_pg_geometry full;
+    struct sc_pg_rect rect;
+    if (!isfinite(x) || !isfinite(y)
+            || !sc_screen_ocr_window_geometry(screen, &full, &rect)) {
+        return false;
+    }
+    if (x < 0 || y < 0 || x > full.window_width || y > full.window_height) return false;
+    double px = x * (double) full.drawable_width / full.window_width;
+    double py = y * (double) full.drawable_height / full.window_height;
+    double ux = (px - screen->rect.x) / screen->rect.w;
+    double uy = (py - screen->rect.y) / screen->rect.h;
+    if (ux < 0 || uy < 0 || ux > 1 || uy > 1) return false;
+    // Account for minor legacy integer/float fit rounding before applying
+    // the shared orientation/mirror inverse. Black/unscaled clipped areas
+    // are rejected by both checks.
+    struct sc_pg_point win = {
+        (rect.x0 + ux * (rect.x1 - rect.x0)) * full.window_width / full.drawable_width,
+        (rect.y0 + uy * (rect.y1 - rect.y0)) * full.window_height / full.drawable_height,
+    };
+    struct sc_pg_point source;
+    if (!sc_pg_inverse(&full, win, &source)) return false;
+    const struct sc_pg_geometry *g = &screen->ocr_geometry;
+    double sx = (source.x * full.source_width - g->crop_x) / g->crop_width;
+    double sy = (source.y * full.source_height - g->crop_y) / g->crop_height;
+    if (sx < 0 || sy < 0 || sx > 1 || sy > 1) return false;
+    *crop_point = (struct sc_pg_point) {sx, sy};
+    return true;
+}
+
+static bool
+sc_screen_ocr_draw_point(struct sc_screen *screen,
+                          const struct sc_pg_geometry *full, struct sc_pg_rect r,
+                          struct sc_pg_point crop, struct sc_pg_point *pixel) {
+    const struct sc_pg_geometry *g = &screen->ocr_geometry;
+    struct sc_pg_point point = {
+        (g->crop_x + crop.x * g->crop_width) / full->source_width,
+        (g->crop_y + crop.y * g->crop_height) / full->source_height,
+    };
+    struct sc_pg_point win;
+    if (!sc_pg_forward(full, point, &win)) return false;
+    double px = win.x * full->drawable_width / full->window_width;
+    double py = win.y * full->drawable_height / full->window_height;
+    pixel->x = screen->rect.x + ((px - r.x0) / (r.x1 - r.x0)) * screen->rect.w;
+    pixel->y = screen->rect.y + ((py - r.y0) / (r.y1 - r.y0)) * screen->rect.h;
+    return true;
+}
+
+static void
+sc_screen_ocr_outline(struct sc_screen *screen) {
+    if (screen->presentation || !screen->ocr_frame_valid) {
+        return;
+    }
+    if (!screen->ocr_roi_valid && !screen->ocr_drag_valid) {
+        if (screen->ocr_selecting) {
+            // Visible, local-only affordance while awaiting the drag.
+            SDL_SetRenderDrawColor(screen->renderer, 35, 220, 235, 255);
+            SDL_RenderRect(screen->renderer, &screen->rect);
+        }
+        return;
+    }
+    struct sc_pg_geometry full;
+    struct sc_pg_rect rect;
+    struct sc_pg_point a, b;
+    struct sc_pg_rect roi = screen->ocr_roi;
+    if (!sc_screen_ocr_window_geometry(screen, &full, &rect)
+            || !sc_screen_ocr_draw_point(screen, &full, rect,
+                     (struct sc_pg_point) {roi.x0, roi.y0}, &a)
+            || !sc_screen_ocr_draw_point(screen, &full, rect,
+                     (struct sc_pg_point) {roi.x1, roi.y1}, &b)) {
+        return;
+    }
+    SDL_FRect box = {fmin(a.x, b.x), fmin(a.y, b.y),
+                     fabs(a.x - b.x), fabs(a.y - b.y)};
+    if (box.w > 0 && box.h > 0) {
+        SDL_SetRenderDrawColor(screen->renderer, 35, 220, 235, 255);
+        SDL_RenderRect(screen->renderer, &box); // main-only, never uploaded
+    }
+}
+
 // render the texture to the renderer
 //
 // Set the update_content_rect flag if the window or content size may have
@@ -355,7 +592,15 @@ sc_screen_render(struct sc_screen *screen, bool update_content_rect) {
     }
 
 end:
-    return sc_sdl_render_present(renderer) && ok;
+    if (ok && screen->ocr_worker && SDL_IsMainThread()) sc_screen_ocr_outline(screen);
+    bool presented = sc_sdl_render_present(renderer) && ok;
+    // Resize event watches may be called from another thread; presentation
+    // objects and SDL windows are strictly main-thread-owned.
+    if (!presented && SDL_IsMainThread()) {
+        sc_screen_presentation_invalidate(screen);
+        if (screen->ocr_worker) sc_screen_ocr_reset(screen, true);
+    }
+    return presented;
 }
 
 static void
@@ -427,8 +672,9 @@ event_watcher(void *data, SDL_Event *event) {
     struct sc_screen *screen = data;
     assert(screen->video);
 
-    if (event->type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED
-            || event->type == SDL_EVENT_WINDOW_RESIZED) {
+    if ((event->type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED
+            || event->type == SDL_EVENT_WINDOW_RESIZED)
+            && event->window.windowID == SDL_GetWindowID(screen->window)) {
         // In practice, it seems to always be called from the same thread in
         // that specific case. Anyway, it's just a workaround.
         sc_screen_on_resize(screen, &event->window);
@@ -453,6 +699,11 @@ sc_screen_frame_sink_open(struct sc_frame_sink *sink,
     }
 
     screen->current_session = *session;
+    if (screen->ocr_worker) {
+        sc_mutex_lock(&screen->mutex);
+        screen->ocr_source_epoch = session->telemetry_epoch;
+        sc_mutex_unlock(&screen->mutex);
+    }
 
     assert(session->video.width && session->video.height);
     if (session->video.width > 0xFFFF || session->video.height > 0xFFFF) {
@@ -513,7 +764,8 @@ sc_screen_frame_sink_push(struct sc_frame_sink *sink, const AVFrame *frame) {
     }
     bool ok = sc_frame_buffer_push(&screen->fb, frame);
     sc_tick push_time = 0;
-    if (ok && (screen->telemetry || screen->present_samples)) {
+    if (ok && (screen->telemetry || screen->present_samples
+                || screen->presentation_allowed || screen->ocr_worker)) {
         screen->pending_epoch = screen->current_session.telemetry_epoch;
         if (screen->telemetry) {
             push_time = sc_tick_now();
@@ -557,6 +809,16 @@ sc_screen_frame_sink_push_session(struct sc_frame_sink *sink,
                                   const struct sc_stream_session *session) {
     struct sc_screen *screen = DOWNCAST(sink);
     screen->current_session = *session;
+    if (screen->ocr_worker) {
+        sc_mutex_lock(&screen->mutex);
+        bool changed = screen->ocr_source_epoch != session->telemetry_epoch;
+        screen->ocr_source_epoch = session->telemetry_epoch;
+        sc_mutex_unlock(&screen->mutex);
+        if (changed) {
+            // No source frame or text crosses this notification.
+            (void) sc_push_event(SC_EVENT_OCR_INVALIDATE);
+        }
+    }
     return SC_SINK_OK;
 }
 
@@ -569,6 +831,35 @@ sc_screen_init(struct sc_screen *screen,
     screen->session_ready = NULL;
     screen->session_metrics = NULL;
     screen->pending_epoch = screen->resume_epoch = 0;
+    screen->ocr_source_epoch = 0;
+    screen->presentation = NULL;
+    screen->presentation_allowed = params->presentation_allowed;
+    screen->presentation_open_requested = params->presentation_open;
+    screen->presentation_used = false;
+    screen->presentation_display = params->presentation_display;
+    screen->presentation_epoch = 0;
+    screen->presentation_epoch_valid = false;
+    screen->presentation_shortcut_keys = 0;
+    static uint64_t ocr_session_counter;
+    if (++ocr_session_counter == 0) ++ocr_session_counter;
+    screen->ocr_worker = params->ocr_worker;
+    screen->ocr_host = NULL;
+    screen->ocr_window = NULL;
+    screen->ocr_expected = (struct sc_ocr_identity) {0};
+    screen->ocr_geometry = (struct sc_pg_geometry) {0};
+    screen->ocr_roi = (struct sc_pg_rect) {0};
+    screen->ocr_start = (struct sc_pg_point) {0};
+    screen->ocr_session = ocr_session_counter;
+    screen->ocr_revision = 1;
+    screen->ocr_request = 0;
+    screen->ocr_epoch = 0;
+    screen->ocr_swallow_buttons = 0;
+    screen->ocr_action = 0;
+    screen->ocr_action_pending = false;
+    screen->ocr_frame_valid = screen->ocr_selecting = screen->ocr_dragging = false;
+    screen->ocr_drag_valid = screen->ocr_roi_valid = false;
+    screen->ocr_shortcut_held = screen->ocr_escape_held = false;
+    screen->ocr_settings_shortcut_held = false;
 
     screen->resize_pending = false;
     screen->window_shown = false;
@@ -871,12 +1162,18 @@ sc_screen_show_initial_window(struct sc_screen *screen) {
 
 void
 sc_screen_hide_window(struct sc_screen *screen) {
+    sc_screen_presentation_close(screen);
+    sc_screen_ocr_reset(screen, true);
     sc_sdl_hide_window(screen->window);
     screen->window_shown = false;
 }
 
 void
 sc_screen_interrupt(struct sc_screen *screen) {
+    // Quit/error paths leave the event loop before joining background threads.
+    // Close the audience synchronously on the UI thread, not after joining.
+    sc_screen_presentation_close(screen);
+    sc_screen_ocr_reset(screen, true);
     sc_fps_counter_interrupt(&screen->fps_counter);
 }
 
@@ -900,6 +1197,8 @@ sc_screen_destroy(struct sc_screen *screen) {
 #ifndef NDEBUG
     assert(!screen->open);
 #endif
+    sc_screen_presentation_close(screen);
+    sc_screen_ocr_destroy(screen);
 #ifdef CONTINUOUS_RESIZING_WORKAROUND
     if (screen->video) {
         SDL_RemoveEventWatch(event_watcher, screen);
@@ -1007,6 +1306,9 @@ sc_screen_set_orientation(struct sc_screen *screen,
     if (orientation == screen->orientation) {
         return;
     }
+    // Never present stale geometry/masks across an orientation transition.
+    sc_screen_presentation_invalidate(screen);
+    sc_screen_ocr_reset(screen, true);
 
     struct sc_size new_content_size =
         get_oriented_size(screen->frame_size, orientation);
@@ -1033,13 +1335,26 @@ sc_screen_apply_frame(struct sc_screen *screen, bool can_resize,
     if (!new_frame_size.width || !new_frame_size.height) {
         LOGE("Invalid frame size: %" PRIu32 "x%" PRIu32,
              new_frame_size.width, new_frame_size.height);
+        sc_screen_presentation_invalidate(screen);
+        sc_screen_ocr_reset(screen, true);
         return false;
+    }
+    struct sc_pg_geometry ocr_geometry;
+    bool ocr_valid = screen->ocr_worker && !screen->presentation
+        && sc_screen_ocr_source_geometry(screen, frame, &ocr_geometry);
+    if (screen->ocr_frame_valid && (!ocr_valid || epoch != screen->ocr_epoch
+            || !sc_screen_ocr_same_source(&screen->ocr_geometry, &ocr_geometry))) {
+        sc_screen_ocr_reset(screen, true);
+    }
+    if (screen->presentation_epoch_valid && epoch != screen->presentation_epoch) {
+        sc_screen_presentation_invalidate(screen);
     }
 
     if (screen->frame_size.width != new_frame_size.width
             || screen->frame_size.height != new_frame_size.height) {
 
         // frame dimension changed
+        sc_screen_presentation_invalidate(screen);
         screen->frame_size = new_frame_size;
 
         struct sc_size new_content_size =
@@ -1055,6 +1370,8 @@ sc_screen_apply_frame(struct sc_screen *screen, bool can_resize,
 
     bool ok = sc_texture_prepare(&screen->tex, frame);
     if (!ok) {
+        sc_screen_presentation_invalidate(screen);
+        sc_screen_ocr_reset(screen, true);
         return false;
     }
 
@@ -1066,11 +1383,20 @@ sc_screen_apply_frame(struct sc_screen *screen, bool can_resize,
         //
         // This is not a fatal error.
         LOGW("Could not update the texture");
+        sc_screen_presentation_invalidate(screen);
+        sc_screen_ocr_reset(screen, true);
         return true;
     }
 
     bool presented = sc_screen_render(screen, false);
     if (presented && !screen->is_icon_active) {
+        if (ocr_valid && !screen->disconnected
+                && sc_screen_ocr_epoch_current(screen, epoch)) {
+            screen->ocr_geometry = ocr_geometry;
+            screen->ocr_geometry.revision = screen->ocr_revision;
+            screen->ocr_epoch = epoch;
+            screen->ocr_frame_valid = true;
+        }
         if (screen->session_metrics) {
             sc_session_metrics_presented(screen->session_metrics);
         }
@@ -1086,6 +1412,14 @@ sc_screen_apply_frame(struct sc_screen *screen, bool can_resize,
         if (screen->telemetry) {
             sc_telemetry_record(screen->telemetry, SC_TELEMETRY_PRESENT, 1, epoch,
                                 sc_telemetry_frame_pts_us(frame), 0, false);
+        }
+        // Secondary output is independent and cannot block/control input routing.
+        // Ignore paused resume snapshots, repaints and any failed main render.
+        if (screen->presentation && !screen->paused && !screen->disconnected) {
+            sc_presentation_submit(screen->presentation, frame,
+                                   screen->orientation, epoch);
+            screen->presentation_epoch = epoch;
+            screen->presentation_epoch_valid = true;
         }
     }
     return true;
@@ -1130,6 +1464,9 @@ sc_screen_set_paused(struct sc_screen *screen, bool paused) {
         // nothing to do
         return;
     }
+    // Both pause and resume require a fresh private preview + confirmation.
+    sc_screen_presentation_invalidate(screen);
+    sc_screen_ocr_reset(screen, true);
 
     if (screen->paused && screen->resume_frame) {
         // If display screen was paused, refresh the frame immediately, even if
@@ -1278,8 +1615,638 @@ sc_disconnect_on_timeout(struct sc_disconnect *d, void *userdata) {
     (void) ok; // ignore failure
 }
 
+static bool
+sc_screen_event_window_id(const SDL_Event *event, SDL_WindowID *id) {
+    if (event->type >= SDL_EVENT_WINDOW_FIRST
+            && event->type <= SDL_EVENT_WINDOW_LAST) {
+        *id = event->window.windowID;
+        return true;
+    }
+    switch (event->type) {
+        case SDL_EVENT_KEY_DOWN:
+        case SDL_EVENT_KEY_UP:
+            *id = event->key.windowID;
+            return true;
+        case SDL_EVENT_TEXT_EDITING:
+            *id = event->edit.windowID;
+            return true;
+        case SDL_EVENT_TEXT_INPUT:
+            *id = event->text.windowID;
+            return true;
+        case SDL_EVENT_MOUSE_MOTION:
+            *id = event->motion.windowID;
+            return true;
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        case SDL_EVENT_MOUSE_BUTTON_UP:
+            *id = event->button.windowID;
+            return true;
+        case SDL_EVENT_MOUSE_WHEEL:
+            *id = event->wheel.windowID;
+            return true;
+        case SDL_EVENT_FINGER_DOWN:
+        case SDL_EVENT_FINGER_UP:
+        case SDL_EVENT_FINGER_MOTION:
+            *id = event->tfinger.windowID;
+            return true;
+        case SDL_EVENT_DROP_FILE:
+        case SDL_EVENT_DROP_TEXT:
+        case SDL_EVENT_DROP_BEGIN:
+        case SDL_EVENT_DROP_COMPLETE:
+        case SDL_EVENT_DROP_POSITION:
+            *id = event->drop.windowID;
+            return true;
+        default:
+            return false; // Gamepad and other global events have no window.
+    }
+}
+
+static bool
+sc_screen_presentation_shortcut(struct sc_screen *screen,
+                                const SDL_KeyboardEvent *key) {
+    // Unmodified F11 is the existing fullscreen key. Reserve only these
+    // fixed Alt+Shift chords, independent of --shortcut-mod, and consume
+    // their release even when modifiers were released first or focus changed.
+    unsigned bit;
+    switch (key->key) {
+        case SDLK_F11: bit = 1; break;
+        case SDLK_F12: bit = 2; break;
+        default: return false;
+    }
+    bool chord = (key->mod & SDL_KMOD_ALT) && (key->mod & SDL_KMOD_SHIFT)
+                && !(key->mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI));
+    bool held = screen->presentation_shortcut_keys & bit;
+    if (key->type == SDL_EVENT_KEY_UP) {
+        screen->presentation_shortcut_keys &= ~bit;
+        return chord || held;
+    }
+    if (key->repeat) {
+        return chord || held;
+    }
+    screen->presentation_shortcut_keys &= ~bit;
+    if (!chord) {
+        return false;
+    }
+    screen->presentation_shortcut_keys |= bit;
+    if (sc_screen_is_relative_mode(screen)) {
+        // Suppress toggling capture on release of the shortcut modifier.
+        screen->mc.mouse_capture_key_pressed = SDLK_UNKNOWN;
+    }
+    if (bit == 1) {
+        if (screen->presentation) {
+            sc_screen_presentation_close(screen);
+        } else {
+            sc_screen_presentation_open(screen);
+        }
+    } else if (screen->presentation) {
+        sc_presentation_blackout(screen->presentation);
+    }
+    return true;
+}
+
+static bool
+sc_screen_consume_presentation_event(struct sc_screen *screen,
+                                     const SDL_Event *event) {
+    if (!screen->presentation) {
+        // Keep the normal decoded-frame hot path unchanged, including after
+        // closing presentation mode. No accessory can post scrcpy main frames.
+        if (event->type == SC_EVENT_NEW_FRAME) {
+            return false;
+        }
+        if (!screen->presentation_used) {
+            if ((event->type == SDL_EVENT_KEY_DOWN || event->type == SDL_EVENT_KEY_UP)
+                    && (event->key.key == SDLK_F11 || event->key.key == SDLK_F12)
+                    && (!event->key.windowID
+                        || event->key.windowID == SDL_GetWindowID(screen->window))) {
+                return sc_screen_presentation_shortcut(screen, &event->key);
+            }
+            return false;
+        }
+    }
+    SDL_WindowID main_id = SDL_GetWindowID(screen->window);
+    if (screen->presentation
+            && sc_presentation_is_closed(screen->presentation)) {
+        sc_screen_presentation_close(screen);
+    }
+    if ((event->type == SDL_EVENT_KEY_DOWN || event->type == SDL_EVENT_KEY_UP)
+            && (event->key.windowID == main_id || screen->presentation)
+            && sc_screen_presentation_shortcut(screen, &event->key)) {
+        return true;
+    }
+    if (event->type == SDL_EVENT_RENDER_TARGETS_RESET
+            || event->type == SDL_EVENT_RENDER_DEVICE_RESET
+            || event->type == SDL_EVENT_RENDER_DEVICE_LOST) {
+        // A global/main renderer failure invalidates the source too.
+        // Secondary renderer resets are handled by the presentation module.
+        if (!event->render.windowID || event->render.windowID == main_id) {
+            sc_screen_presentation_invalidate(screen);
+        }
+    }
+    if (screen->presentation) {
+        bool consumed = sc_presentation_handle_event(screen->presentation, event);
+        if (sc_presentation_is_closed(screen->presentation)) {
+            sc_screen_presentation_close(screen);
+        }
+        if (consumed) {
+            return true;
+        }
+    }
+
+    // All remaining window-targeted events must belong to the main control
+    // window. This also covers queued events from an accessory just closed.
+    // If its ID cannot be established, deny ambiguous input after creating
+    // any presentation window. Preserve legacy zero-ID behavior otherwise.
+    SDL_WindowID id;
+    return sc_screen_event_window_id(event, &id) && id != main_id
+        && (id || screen->presentation_used);
+}
+
+static void
+sc_screen_presentation_click(struct sc_screen *screen, const SDL_Event *event) {
+    // Only ordinary PC left-clicks reaching the control input path qualify.
+    // Never issue an additional Android input event for annotations.
+    if (!screen->presentation || !screen->window_shown || !screen->video
+            || screen->paused || screen->disconnected || !screen->im.controller
+            || !screen->im.mp || screen->im.mp->relative_mode
+            || event->type != SDL_EVENT_MOUSE_BUTTON_DOWN
+            || event->button.button != SDL_BUTTON_LEFT
+            || event->button.which == SDL_TOUCH_MOUSEID
+            || event->button.windowID != SDL_GetWindowID(screen->window)
+            || (SDL_GetModState() & (SDL_KMOD_CTRL | SDL_KMOD_SHIFT))
+            || !screen->rect.w || !screen->rect.h
+            || !screen->frame_size.width || !screen->frame_size.height
+            || !sc_screen_content_contains(screen, event->button.x,
+                                           event->button.y)) {
+        return;
+    }
+    struct sc_point point = sc_screen_convert_window_to_frame_coords(
+        screen, event->button.x, event->button.y);
+    const AVFrame *frame = screen->frame;
+    size_t w = screen->frame_size.width;
+    size_t h = screen->frame_size.height;
+    if (point.x < 0 || point.y < 0 || frame->crop_left >= w
+            || frame->crop_right >= w - frame->crop_left
+            || frame->crop_top >= h || frame->crop_bottom >= h - frame->crop_top) {
+        return;
+    }
+    size_t left = frame->crop_left;
+    size_t top = frame->crop_top;
+    size_t right = w - frame->crop_right;
+    size_t bottom = h - frame->crop_bottom;
+    size_t x = point.x;
+    size_t y = point.y;
+    if (x < left || x > right || y < top || y > bottom) {
+        return; // Click outside the presentation's source crop.
+    }
+    sc_presentation_click(screen->presentation,
+                          (double) (x - left) / (right - left),
+                          (double) (y - top) / (bottom - top));
+}
+
+static void
+sc_screen_ocr_action(void *userdata, enum sc_ocr_result_action action) {
+    struct sc_screen *screen = userdata;
+    if (action != SC_OCR_RESULT_RETRY) {
+        // Privacy revocation takes effect even if posting a UI event fails.
+        // Do not destroy the native HWND from inside its own window procedure.
+        screen->ocr_expected = (struct sc_ocr_identity) {0};
+        if (screen->ocr_host) sc_ocr_host_cancel(screen->ocr_host);
+    }
+    if (action == SC_OCR_RESULT_LANGUAGES_CHANGED) {
+        // A result in the previous language is no longer reviewable. Keep
+        // the selected ROI, if any, until the operator explicitly retries.
+        if (++screen->ocr_revision == 0) ++screen->ocr_revision;
+    }
+    screen->ocr_action = action;
+    screen->ocr_action_pending = true;
+    (void) sc_push_event(SC_EVENT_OCR_RESULT);
+}
+
+static bool
+sc_screen_ocr_show(struct sc_screen *screen, const char *original,
+                    const char *translation, const char *status) {
+    if (screen->presentation || screen->disconnected) return false;
+    if (!screen->ocr_window) {
+        screen->ocr_window = sc_ocr_result_window_create(sc_screen_ocr_action, screen);
+    }
+    if (!screen->ocr_window) {
+        // Never send recognized text to the log or another fallback surface.
+        LOGW("Local OCR result window unavailable");
+        return false;
+    }
+    return sc_ocr_result_window_show(screen->ocr_window, original, translation, status);
+}
+
+static bool
+sc_screen_ocr_submit(struct sc_screen *screen) {
+    if (!screen->ocr_worker || screen->presentation || screen->disconnected
+            || screen->paused || !screen->ocr_frame_valid || !screen->ocr_roi_valid) {
+        return false;
+    }
+    if (!sc_screen_ocr_epoch_current(screen, screen->ocr_epoch)) {
+        sc_screen_ocr_reset(screen, true);
+        return false;
+    }
+    if (screen->ocr_host) sc_ocr_host_cancel(screen->ocr_host);
+    screen->ocr_expected = (struct sc_ocr_identity) {0};
+    if (!sc_screen_ocr_show(screen, NULL, NULL, "Đang nhận dạng cục bộ…")) {
+        return false;
+    }
+    const char *source_tag, *target_code;
+    if (!sc_ocr_result_window_languages(screen->ocr_window, &source_tag, &target_code)) {
+        sc_screen_ocr_show(screen, NULL, NULL, "Chọn mã ngôn ngữ nguồn và đích hợp lệ.");
+        return false;
+    }
+    struct sc_pg_geometry current;
+    if (!sc_screen_ocr_source_geometry(screen, screen->frame, &current)
+            || !sc_screen_ocr_same_source(&screen->ocr_geometry, &current)) {
+        sc_screen_ocr_reset(screen, true);
+        return false;
+    }
+    struct sc_ocr_image image;
+    enum sc_ocr_copy_result copied =
+        sc_ocr_copy_roi(screen->frame, &current, screen->ocr_roi, &image);
+    if (copied != SC_OCR_COPY_OK) {
+        const char *message = copied == SC_OCR_COPY_UNSUPPORTED
+            ? "Không hỗ trợ đọc khung hình GPU hoặc định dạng ảnh này. Bộ giải mã không bị thay đổi."
+            : copied == SC_OCR_COPY_OOM
+            ? "Không đủ bộ nhớ để đọc vùng đã chọn."
+            : "Vùng đã chọn không hợp lệ. Hãy kéo chọn lại.";
+        sc_screen_ocr_show(screen, NULL, NULL, message);
+        return false;
+    }
+    if (!screen->ocr_host) screen->ocr_host = sc_ocr_host_create(screen->ocr_worker);
+    if (!screen->ocr_host) {
+        sc_ocr_image_destroy(&image);
+        sc_screen_ocr_show(screen, NULL, NULL, "Không mở được bộ nhận dạng cục bộ.");
+        return false;
+    }
+    if (++screen->ocr_request == 0) ++screen->ocr_request;
+    struct sc_ocr_identity id = {screen->ocr_session,
+        (uint64_t) screen->ocr_epoch + 1, screen->ocr_revision, screen->ocr_request};
+    if (!sc_ocr_host_submit_languages(screen->ocr_host, id, image.pixels, image.width,
+                                      image.height, source_tag, target_code)) {
+        sc_ocr_image_destroy(&image);
+        sc_screen_ocr_show(screen, NULL, NULL, "Không gửi được yêu cầu nhận dạng.");
+        return false;
+    }
+    // Only the independent ROI buffer was transferred; never retain AVFrames.
+    screen->ocr_expected = id;
+    return true;
+}
+
+static void
+sc_screen_ocr_toggle(struct sc_screen *screen);
+
+static void
+sc_screen_ocr_results(struct sc_screen *screen) {
+    if (screen->ocr_action_pending) {
+        enum sc_ocr_result_action action = screen->ocr_action;
+        screen->ocr_action_pending = false;
+        if (action == SC_OCR_RESULT_LANGUAGES_CHANGED) {
+            // Callback already cleared the view and revoked the job. Do not
+            // hide the chooser, discard a valid ROI, or implicitly translate.
+        } else if (action == SC_OCR_RESULT_SELECT) {
+            if (!screen->presentation && !screen->disconnected) {
+                SDL_RaiseWindow(screen->window);
+                sc_screen_ocr_toggle(screen);
+            }
+        } else if (action == SC_OCR_RESULT_RETRY && !screen->presentation
+                && !screen->disconnected && !screen->paused
+                && screen->ocr_frame_valid && screen->ocr_roi_valid) {
+            sc_screen_ocr_submit(screen);
+        } else if (action == SC_OCR_RESULT_RETRY && !screen->presentation
+                   && !screen->disconnected) {
+            sc_screen_ocr_show(screen, NULL, NULL,
+                "Chưa có vùng hợp lệ để thử lại. Bấm Chọn vùng.");
+        } else {
+            sc_screen_ocr_reset(screen, false);
+            if (screen->window_shown) sc_screen_render(screen, false);
+        }
+    }
+    if (!screen->ocr_host) return;
+    struct sc_ocr_result result;
+    while (sc_ocr_host_take_result(screen->ocr_host, &result)) {
+        // Validate every scope/version, including a queued result that arrives
+        // after a geometry/privacy transition or explicit clear.
+        if (!screen->presentation && !screen->disconnected && !screen->paused
+                && screen->ocr_frame_valid && screen->ocr_roi_valid
+                && sc_screen_ocr_epoch_current(screen, screen->ocr_epoch)
+                && sc_ocr_id_valid(screen->ocr_expected)
+                && sc_ocr_id_equal(result.id, screen->ocr_expected)) {
+            const char *status;
+            switch (result.status) {
+                case SC_OCR_OK:
+                    switch (result.translation_status) {
+                        case SC_OCR_TRANSLATED:
+                            status = "Ảnh tại thời điểm chọn. Kiểm tra lại mã/URL.";
+                            break;
+                        case SC_OCR_NO_MODEL:
+                            status = "Chưa có mô hình dịch cục bộ. Văn bản OCR gốc vẫn có.";
+                            break;
+                        case SC_OCR_TRANSLATION_UNSUPPORTED:
+                            status = "Mô hình không hỗ trợ cặp ngôn ngữ này. Văn bản OCR gốc vẫn có.";
+                            break;
+                        case SC_OCR_TRANSLATION_TIMEOUT:
+                            status = "Dịch cục bộ quá thời gian. Văn bản OCR gốc vẫn có.";
+                            break;
+                        case SC_OCR_TRANSLATION_INVALID:
+                            status = "Bản dịch không hợp lệ. Văn bản OCR gốc vẫn có.";
+                            break;
+                        default:
+                            status = "Không có bản dịch cục bộ. Văn bản OCR gốc vẫn có.";
+                            break;
+                    }
+                    break;
+                case SC_OCR_NO_TEXT: status = "Không nhận dạng được chữ trong vùng."; break;
+                case SC_OCR_UNAVAILABLE: status = "OCR Windows hoặc gói ngôn ngữ nguồn đã chọn chưa có hoặc không khả dụng."; break;
+                case SC_OCR_TIMEOUT: status = "Nhận dạng quá thời gian. Hãy thử lại."; break;
+                case SC_OCR_UNSUPPORTED: status = "Không hỗ trợ ảnh, vùng chọn hoặc ngôn ngữ này."; break;
+                default: status = "Không nhận dạng được vùng đã chọn. Hãy thử lại."; break;
+            }
+            sc_screen_ocr_show(screen,
+                result.status == SC_OCR_OK ? result.original : NULL,
+                result.status == SC_OCR_OK && result.translation_status == SC_OCR_TRANSLATED
+                    ? result.translation : NULL, status);
+            screen->ocr_expected = (struct sc_ocr_identity) {0};
+        }
+        sc_ocr_result_destroy(&result);
+    }
+}
+
+static void
+sc_screen_ocr_toggle(struct sc_screen *screen) {
+    if (screen->presentation) {
+        LOGW("Local OCR is disabled during presentation");
+        return;
+    }
+    if (screen->ocr_selecting) {
+        sc_screen_ocr_reset(screen, false);
+        sc_screen_render(screen, false);
+        return;
+    }
+    // A new selection revokes the previous job and its private result.
+    bool redraw = screen->ocr_roi_valid;
+    sc_screen_ocr_reset(screen, false);
+    if (redraw && screen->window_shown) sc_screen_render(screen, false);
+    if (!screen->ocr_worker) {
+        sc_screen_ocr_show(screen, NULL, NULL, "Chưa cấu hình bộ nhận dạng cục bộ.");
+        return;
+    }
+    const char *source_tag, *target_code;
+    if (!sc_ocr_result_window_languages(screen->ocr_window, &source_tag, &target_code)) {
+        sc_screen_ocr_show(screen, NULL, NULL, "Chọn mã ngôn ngữ nguồn và đích hợp lệ.");
+        return;
+    }
+    if (!screen->video || !screen->window_shown || screen->camera
+            || screen->disconnected || screen->paused || !screen->ocr_frame_valid) {
+        sc_screen_ocr_show(screen, NULL, NULL, "Cần khung video màn hình đang hiển thị.");
+        return;
+    }
+    if (!sc_screen_ocr_epoch_current(screen, screen->ocr_epoch)) {
+        sc_screen_ocr_reset(screen, true);
+        sc_screen_ocr_show(screen, NULL, NULL, "Nguồn video đã đổi. Hãy đợi khung mới.");
+        return;
+    }
+    if (sc_screen_is_relative_mode(screen) || screen->im.mouse_buttons_state) {
+        sc_screen_ocr_show(screen, NULL, NULL, "Hãy dùng chuột tuyệt đối và thả các nút chuột trước khi chọn vùng.");
+        return;
+    }
+    const AVPixFmtDescriptor *desc = av_pix_fmt_desc_get(screen->frame->format);
+    if (!desc || screen->frame->hw_frames_ctx || (desc->flags & AV_PIX_FMT_FLAG_HWACCEL)) {
+        sc_screen_ocr_show(screen, NULL, NULL,
+            "Chưa hỗ trợ đọc khung hình GPU. Bộ giải mã không bị thay đổi.");
+        return;
+    }
+    screen->ocr_selecting = true;
+    LOGI("Local OCR: drag a rectangle with the left mouse button (Escape to cancel)");
+    sc_screen_render(screen, false);
+}
+
+static void
+sc_screen_ocr_settings(struct sc_screen *screen) {
+    if (screen->presentation || screen->disconnected) {
+        LOGW("Local OCR is disabled during presentation or disconnection");
+        return;
+    }
+    // Settings opens privately without taking a sample or arming a drag.
+    bool redraw = screen->ocr_selecting || screen->ocr_roi_valid;
+    sc_screen_ocr_reset(screen, false);
+    if (redraw && screen->window_shown) sc_screen_render(screen, false);
+    sc_screen_ocr_show(screen, NULL, NULL,
+        screen->ocr_worker
+            ? "Chọn ngôn ngữ nguồn và đích, sau đó bấm Chọn vùng để nhận dạng."
+            : "Chưa cấu hình bộ nhận dạng cục bộ.");
+}
+
+static void
+sc_screen_ocr_drag_to(struct sc_screen *screen, float x, float y) {
+    struct sc_pg_point point;
+    if (!screen->ocr_drag_valid || !sc_screen_ocr_point(screen, x, y, &point)) {
+        screen->ocr_drag_valid = false;
+        return;
+    }
+    screen->ocr_roi = (struct sc_pg_rect) {
+        fmin(screen->ocr_start.x, point.x), fmin(screen->ocr_start.y, point.y),
+        fmax(screen->ocr_start.x, point.x), fmax(screen->ocr_start.y, point.y),
+    };
+}
+
+static bool
+sc_screen_ocr_handle_event(struct sc_screen *screen, const SDL_Event *event) {
+    bool active = screen->ocr_selecting || screen->ocr_roi_valid;
+    if ((active || event->type == SC_EVENT_OCR_INVALIDATE) && screen->ocr_frame_valid
+            && !sc_screen_ocr_epoch_current(screen, screen->ocr_epoch)) {
+        sc_screen_ocr_reset(screen, true);
+        if (screen->window_shown) sc_screen_render(screen, false);
+    }
+    if (event->type == SC_EVENT_OCR_INVALIDATE) return true;
+    if (event->type == SC_EVENT_OCR_RESULT) {
+        sc_screen_ocr_results(screen);
+        return true;
+    }
+    if (event->type == SDL_EVENT_RENDER_TARGETS_RESET
+            || event->type == SDL_EVENT_RENDER_DEVICE_RESET
+            || event->type == SDL_EVENT_RENDER_DEVICE_LOST) {
+        if (!event->render.windowID
+                || event->render.windowID == SDL_GetWindowID(screen->window)) {
+            sc_screen_ocr_reset(screen, true);
+        }
+        return false;
+    }
+    SDL_WindowID id;
+    if (!sc_screen_event_window_id(event, &id)) {
+        return false;
+    }
+    if (id != SDL_GetWindowID(screen->window)) {
+        // Unattributed events must not accidentally enter Android input
+        // during local ROI selection or complete a swallowed press.
+        if (id) return false;
+        if (event->type == SDL_EVENT_KEY_UP) {
+            if (event->key.key == SDLK_F10 && screen->ocr_shortcut_held) {
+                screen->ocr_shortcut_held = false;
+                return true;
+            }
+            if (event->key.key == SDLK_F9 && screen->ocr_settings_shortcut_held) {
+                screen->ocr_settings_shortcut_held = false;
+                return true;
+            }
+            if (event->key.key == SDLK_ESCAPE && screen->ocr_escape_held) {
+                screen->ocr_escape_held = false;
+                return true;
+            }
+        }
+        if (event->type == SDL_EVENT_MOUSE_BUTTON_UP && event->button.button > 0
+                && event->button.button <= 32) {
+            uint32_t bit = UINT32_C(1) << (event->button.button - 1);
+            bool swallowed = screen->ocr_swallow_buttons & bit;
+            screen->ocr_swallow_buttons &= ~bit;
+            if (swallowed || screen->ocr_selecting) {
+                sc_screen_ocr_reset(screen, false);
+                if (screen->window_shown) sc_screen_render(screen, false);
+                return true;
+            }
+        }
+        if (!screen->ocr_selecting) return false;
+        switch (event->type) {
+            case SDL_EVENT_MOUSE_BUTTON_DOWN:
+                if (event->button.button > 0 && event->button.button <= 32)
+                    screen->ocr_swallow_buttons |= UINT32_C(1) << (event->button.button - 1);
+                screen->ocr_drag_valid = false;
+                return true;
+            case SDL_EVENT_MOUSE_MOTION:
+            case SDL_EVENT_MOUSE_WHEEL:
+            case SDL_EVENT_FINGER_DOWN:
+            case SDL_EVENT_FINGER_UP:
+            case SDL_EVENT_FINGER_MOTION:
+                return true;
+            default:
+                return false;
+        }
+    }
+    // Only a fixed local chord activates OCR; a release remains local even
+    // when the activation failed or modifier keys have been released first.
+    if (event->type == SDL_EVENT_KEY_DOWN || event->type == SDL_EVENT_KEY_UP) {
+        const SDL_KeyboardEvent *key = &event->key;
+        bool down = event->type == SDL_EVENT_KEY_DOWN;
+        if (key->key == SDLK_F10 || key->key == SDLK_F9) {
+            bool settings = key->key == SDLK_F9;
+            bool *shortcut_held = settings ? &screen->ocr_settings_shortcut_held
+                                           : &screen->ocr_shortcut_held;
+            bool chord = (key->mod & SDL_KMOD_ALT) && (key->mod & SDL_KMOD_SHIFT)
+                        && !(key->mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI));
+            bool held = *shortcut_held;
+            if (!down) {
+                *shortcut_held = false;
+                return chord || held;
+            }
+            if (key->repeat) return chord || held;
+            *shortcut_held = chord;
+            if (chord) {
+                if (sc_screen_is_relative_mode(screen)) {
+                    screen->mc.mouse_capture_key_pressed = SDLK_UNKNOWN;
+                }
+                if (settings) sc_screen_ocr_settings(screen);
+                else sc_screen_ocr_toggle(screen);
+                return true;
+            }
+        }
+        if (key->key == SDLK_ESCAPE) {
+            if (!down && screen->ocr_escape_held) {
+                screen->ocr_escape_held = false;
+                return true;
+            }
+            if (down && (screen->ocr_selecting || screen->ocr_escape_held)) {
+                screen->ocr_escape_held = true;
+                sc_screen_ocr_reset(screen, false);
+                sc_screen_render(screen, false);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    if (screen->ocr_selecting && (event->type == SDL_EVENT_WINDOW_FOCUS_LOST
+            || event->type == SDL_EVENT_WINDOW_MINIMIZED
+            || event->type == SDL_EVENT_WINDOW_HIDDEN
+            || event->type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED
+            || event->type == SDL_EVENT_WINDOW_RESIZED
+            || event->type == SDL_EVENT_WINDOW_DISPLAY_CHANGED
+            || event->type == SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED
+            || (screen->ocr_dragging && event->type == SDL_EVENT_WINDOW_MOUSE_LEAVE))) {
+        sc_screen_ocr_reset(screen, false);
+        if (screen->window_shown) sc_screen_render(screen, true);
+        return false;
+    }
+    if (event->type == SDL_EVENT_MOUSE_BUTTON_DOWN || event->type == SDL_EVENT_MOUSE_BUTTON_UP) {
+        const SDL_MouseButtonEvent *button = &event->button;
+        uint32_t bit = button->button > 0 && button->button <= 32
+                     ? UINT32_C(1) << (button->button - 1) : 0;
+        bool down = event->type == SDL_EVENT_MOUSE_BUTTON_DOWN;
+        if (down) {
+            if (!screen->ocr_selecting) {
+                // A new ordinary press clears any stale consumed release.
+                screen->ocr_swallow_buttons &= ~bit;
+                return false;
+            }
+            screen->ocr_swallow_buttons |= bit;
+            if (button->button == SDL_BUTTON_LEFT && button->which != SDL_TOUCH_MOUSEID) {
+                screen->ocr_dragging = true;
+                screen->ocr_drag_valid = sc_screen_ocr_point(screen, button->x,
+                                                button->y, &screen->ocr_start);
+                if (screen->ocr_drag_valid) {
+                    screen->ocr_roi = (struct sc_pg_rect) {
+                        screen->ocr_start.x, screen->ocr_start.y,
+                        screen->ocr_start.x, screen->ocr_start.y,
+                    };
+                }
+            }
+            return true;
+        }
+        bool swallowed = screen->ocr_swallow_buttons & bit;
+        screen->ocr_swallow_buttons &= ~bit;
+        if (!screen->ocr_selecting) return swallowed;
+        if (button->button == SDL_BUTTON_LEFT && button->which != SDL_TOUCH_MOUSEID
+                && screen->ocr_dragging) {
+            sc_screen_ocr_drag_to(screen, button->x, button->y);
+            screen->ocr_roi_valid = screen->ocr_drag_valid
+                && screen->ocr_roi.x1 > screen->ocr_roi.x0
+                && screen->ocr_roi.y1 > screen->ocr_roi.y0;
+            screen->ocr_dragging = screen->ocr_drag_valid = screen->ocr_selecting = false;
+            if (screen->ocr_roi_valid) {
+                sc_screen_ocr_submit(screen);
+            } else {
+                sc_screen_ocr_show(screen, NULL, NULL, "Vùng chọn bị gián đoạn hoặc nằm ngoài video. Hãy chọn lại.");
+            }
+            sc_screen_render(screen, false);
+        }
+        return true;
+    }
+    if (!screen->ocr_selecting) return false;
+    switch (event->type) {
+        case SDL_EVENT_MOUSE_MOTION:
+            if (screen->ocr_dragging && event->motion.which != SDL_TOUCH_MOUSEID) {
+                sc_screen_ocr_drag_to(screen, event->motion.x, event->motion.y);
+                sc_screen_render(screen, false);
+            }
+            return true;
+        case SDL_EVENT_MOUSE_WHEEL:
+        case SDL_EVENT_FINGER_DOWN:
+        case SDL_EVENT_FINGER_UP:
+        case SDL_EVENT_FINGER_MOTION:
+            return true; // only local left-drag, never Android touch from ROI
+        default:
+            return false;
+    }
+}
+
 bool
 sc_screen_handle_event(struct sc_screen *screen, const SDL_Event *event) {
+    if (sc_screen_consume_presentation_event(screen, event)) {
+        return true;
+    }
+    if (sc_screen_ocr_handle_event(screen, event)) {
+        return true;
+    }
     switch (event->type) {
         case SC_EVENT_OPEN_WINDOW: {
             struct sc_size *size = event->user.data1;
@@ -1297,6 +2264,10 @@ sc_screen_handle_event(struct sc_screen *screen, const SDL_Event *event) {
             }
 
             sc_screen_render(screen, false);
+            if (screen->presentation_open_requested) {
+                screen->presentation_open_requested = false;
+                sc_screen_presentation_open(screen);
+            }
             return true;
         }
         case SC_EVENT_NEW_FRAME: {
@@ -1310,6 +2281,12 @@ sc_screen_handle_event(struct sc_screen *screen, const SDL_Event *event) {
         case SDL_EVENT_WINDOW_EXPOSED:
             sc_screen_render(screen, true);
             return true;
+        case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+            // The main window must still quit even when other SDL windows
+            // exist (SDL sends QUIT automatically only for the last one).
+            sc_screen_presentation_close(screen);
+            sc_screen_ocr_reset(screen, true);
+            return sc_push_event(SDL_EVENT_QUIT);
 // If defined, then the actions are already performed by the event watcher
 #ifndef CONTINUOUS_RESIZING_WORKAROUND
         case SDL_EVENT_WINDOW_RESIZED:
@@ -1338,6 +2315,8 @@ sc_screen_handle_event(struct sc_screen *screen, const SDL_Event *event) {
         case SC_EVENT_DEVICE_DISCONNECTED:
             assert(!screen->disconnected);
             screen->disconnected = true;
+            sc_screen_presentation_invalidate(screen);
+            sc_screen_ocr_reset(screen, true);
             if (!screen->window_shown) {
                 // No window open
                 return true;
@@ -1369,6 +2348,7 @@ sc_screen_handle_event(struct sc_screen *screen, const SDL_Event *event) {
     }
 
     sc_input_manager_handle_event(&screen->im, event);
+    sc_screen_presentation_click(screen, event);
     return true;
 }
 
@@ -1386,6 +2366,10 @@ sc_screen_handle_disconnection(struct sc_screen *screen) {
 
     SDL_Event event;
     while (SDL_WaitEvent(&event)) {
+        if (sc_screen_consume_presentation_event(screen, &event)
+                || sc_screen_ocr_handle_event(screen, &event)) {
+            continue;
+        }
         switch (event.type) {
             case SDL_EVENT_WINDOW_EXPOSED:
                 sc_screen_render(screen, true);
@@ -1412,6 +2396,7 @@ sc_screen_handle_disconnection(struct sc_screen *screen) {
                 LOGD("Closing after device disconnection");
                 return;
             case SDL_EVENT_QUIT:
+            case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
                 LOGD("User requested to quit");
                 sc_screen_interrupt_disconnect(screen);
                 return;

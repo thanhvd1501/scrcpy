@@ -392,6 +392,52 @@ static void test_release_defaults_and_conflicts(void) {
     }
 }
 
+static void
+test_presentation_gate(void) {
+    struct scrcpy_cli_args args = {.opts = scrcpy_options_default};
+    assert(!args.opts.presentation && !args.opts.presentation_display);
+    char *ok[] = {"scrcpy", "--presentation", "--presentation-display=2"};
+#ifdef _WIN32
+    assert(scrcpy_init_from_argv(&args, ARRAY_LEN(ok), ok));
+    assert(args.opts.presentation && args.opts.presentation_display == 2);
+    assert(sc_presentation_allowed(&args.opts));
+#else
+    assert(!scrcpy_init_from_argv(&args, ARRAY_LEN(ok), ok));
+#endif
+    char *bad[][5] = {
+        {"scrcpy", "--presentation", "--record=raw.mkv", NULL},
+        {"scrcpy", "--presentation", "--no-video", NULL},
+        {"scrcpy", "--presentation", "--no-window", NULL},
+        {"scrcpy", "--presentation", "--video-source=camera", NULL},
+        {"scrcpy", "--presentation-display=2", "--no-audio", NULL},
+        {"scrcpy", "--presentation", "--presentation-display=0", NULL},
+        {"scrcpy", "--presentation", "--presentation-display=33", NULL},
+    };
+    for (size_t i = 0; i < ARRAY_LEN(bad); ++i) {
+        args.opts = scrcpy_options_default;
+        assert(!scrcpy_init_from_argv(&args, 3, bad[i]));
+    }
+    args.opts = scrcpy_options_default;
+    char *record[] = {"scrcpy", "--record=raw.mkv"};
+    assert(scrcpy_init_from_argv(&args, ARRAY_LEN(record), record));
+    assert(!sc_presentation_allowed(&args.opts));
+}
+
+static void test_ocr_opt_in(void) {
+    struct scrcpy_cli_args args = {.opts=scrcpy_options_default};
+    assert(!args.opts.ocr_worker);
+    char *bad[]={"scrcpy","--ocr-worker=local.exe"};
+    assert(!scrcpy_init_from_argv(&args,ARRAY_LEN(bad),bad));
+    args.opts=scrcpy_options_default;
+    char *good[]={"scrcpy","--ocr-worker=C:/fixture/worker.exe"};
+#ifdef _WIN32
+    assert(scrcpy_init_from_argv(&args,ARRAY_LEN(good),good));
+    assert(!strcmp(args.opts.ocr_worker,"C:/fixture/worker.exe"));
+#else
+    assert(!scrcpy_init_from_argv(&args,ARRAY_LEN(good),good));
+#endif
+}
+
 int main(int argc, char *argv[]) {
     (void) argc;
     (void) argv;
@@ -406,5 +452,7 @@ int main(int argc, char *argv[]) {
     test_adaptive_bit_rate();
     test_release_defaults_and_conflicts();
     test_parse_shortcut_mods();
+    test_presentation_gate();
+    test_ocr_opt_in();
     return 0;
 }

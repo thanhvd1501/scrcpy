@@ -1,0 +1,21 @@
+scrcpy Studio 5.2 cho Windows x64
+
+Mở scrcpy Studio từ màn hình nền hoặc menu Start. Ứng dụng chỉ liệt kê
+thiết bị khi mở, bạn chọn điện thoại và bấm “Mở phiên SDL” để phản chiếu.
+
+Kết nối qua cáp
+1. Bật Tùy chọn nhà phát triển và Gỡ lỗi USB trên điện thoại Android.
+2. Cắm cáp có hỗ trợ dữ liệu và mở khóa điện thoại. Chỉ chấp nhận yêu cầu
+   gỡ lỗi trên máy tính mà bạn tin cậy.
+3. Bấm “Làm mới” trong Studio. Nếu vẫn không thấy thiết bị, kiểm tra cáp
+   và trình điều khiển USB của hãng điện thoại.
+
+Ứng dụng đã kèm ADB, Qt, SDL, FFmpeg, bộ quản lý phiên và công cụ OCR.
+OCR dùng các ngôn ngữ nhận dạng đã cài trên Windows. Chưa có mô hình dịch
+ngoại tuyến trong bộ cài này. Ứng dụng không tự tải mô hình.
+
+Cấu hình và bản ghi nằm trong %LOCALAPPDATA%\scrcpy\Studio.
+Để gỡ, đóng các phiên và thoát ứng dụng, sau đó tìm scrcpy Studio trong
+Cài đặt Windows > Ứng dụng. Dữ liệu cá nhân và bản ghi được giữ lại.
+
+Bản thử nghiệm dùng nội bộ. Xem thư mục licenses trước khi phân phối.

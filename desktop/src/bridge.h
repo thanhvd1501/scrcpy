@@ -1,5 +1,6 @@
 #pragma once
 
+#include "profiler.h"
 #include <QObject>
 #include <QVariant>
 #include <QHash>
@@ -27,7 +28,9 @@ public:
     QString error() const { return m_error; }
     bool shuttingDown() const { return m_shuttingDown; }
     bool anySessionsActive() const;
+    ProfilerModel *profiler() { return &m_profiler; }
 
+    Q_INVOKABLE bool profileInUse(const QString &path) const;
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void startSession(const QString &serial, const QString &profilePath, bool record, bool autoRetry);
     Q_INVOKABLE void stopSession(const QString &serial);
@@ -53,6 +56,7 @@ private:
         QString codec;
         int fps = 0;
         bool audioOnly = false;
+        bool presentation = false;
         bool record = false;
         QString state = QStringLiteral("idle");
         QString previousState;
@@ -62,6 +66,7 @@ private:
         bool commandPending = false;
         QString metricsId;
         int metricsSentTick = 0;
+        bool metricsProfilerRequested = false;
         int actualSampleTick = 0;
         QVariant codecActual;
         QVariant fpsActual;
@@ -88,6 +93,7 @@ private:
                  const QJsonObject &fields = {});
     void setConnected(bool connected);
     void setError(const QString &error);
+    void updateProfilerAvailability();
     void publish();
     void tick();
     void maybeFinishShutdown();
@@ -99,6 +105,7 @@ private:
     QHash<QString, QVariantMap> m_deviceMap;
     QHash<QString, Session> m_sessions;
     QVariantList m_published;
+    ProfilerModel m_profiler;
     QTimer m_timer;
     QTimer m_shutdownTimer;
     quint64 m_nextId = 0;

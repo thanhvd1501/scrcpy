@@ -61,3 +61,40 @@ to false; absent options preserve the original native argv. `export-args` and
 a launched session use the same argument vector. The manager rejects unknown
 fields, non-booleans and conflicting control flags. See the [full matrix and
 audio-only behavior](../desktop/profiles/README.md).
+
+
+## Performance Profiler (P01–P08)
+
+Manager giữ nguyên JSONL v1, quảng bá capability `profiler_v1`. Dashboard
+cũ không cần thay đổi; chỉ client đã nhận capability mới gửi trường boolean
+`profiler` trong `get_metrics`. Bật đo theo phiên với lease 4 giây, không
+mặc định thu CPU/RAM/ADB. Tắt/stop/reconnect thu hồi lease, worker nền chỉ
+giữ tối đa một ADB job/serial và không chặn luồng stop. Mỗi lệnh đọc có timeout
+2 giây, giới hạn 128 KiB và không gọi root; lỗi giảm tần suất riêng.
+
+`profiler` trong metrics là snapshot 1 Hz, có generation, seq, elapsed_ms
+và danh sách metric với key/value/unit/age_ms/status; battery có source_unit
+cho số nguyên phần mười °C. CPU Windows là thời gian CPU của đúng Child
+chuẩn hóa số CPU logic, RAM là working set; Android là tài nguyên toàn máy,
+nhiệt độ pin không phải CPU. Thông số cấu hình không thay số đo thực.
+History ring thuộc Qt, không lưu ra profile/manager.
+
+`cargo test --offline --locked --workspace --manifest-path engine/Cargo.toml`;
+từ dashboard đã build có thể chạy `python -B benchmarks/fixture/profiler_smoke.py
+build-ui-profiler` với đúng manager + peer synthetic. Xem
+[phạm vi, hợp đồng và kết quả](../docs/09-performance-profiler.md).
+
+
+Profile v1 thêm boolean tùy chọn `session_options.presentation` (mặc
+định false; phát video mới truyền --presentation). Manager chặn
+`presentation_record_conflict` cả lúc nhận start và trước spawn sau reload,
+không tạo thư mục ghi. Audio-only bỏ flag cửa sổ như các option window cũ.
+Không lưu mask/vị trí, không tự LIVE khi retry. Native CLI chặn mọi đầu
+ra raw không được bảo vệ theo [D01–D08](../docs/10-presentation-mode.md).
+
+
+Profile thêm `session_options.software_decode` (mặc định false); khi được
+người dùng bật và lưu trước phiên video mới mới truyền `--hwdec=disabled`.
+Audio-only bỏ tùy chọn tương tự fullscreen. Đây là lựa chọn thủ công để
+thử OCR trên frame software, có thể tăng CPU. Rust không nhận ảnh/text OCR
+và không can thiệp decoder đã chạy.

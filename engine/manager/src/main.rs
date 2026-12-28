@@ -83,7 +83,12 @@ fn serve(profile_path: &Path, adb: PathBuf) -> io::Result<()> {
                 sampled = Instant::now();
                 if snapshot != devices {
                     let v = match &snapshot {
-                        Ok(d) => protocol::event("", "", "devices_changed", json!({"devices":d})),
+                        Ok(d) => protocol::event(
+                            "",
+                            "",
+                            "devices_changed",
+                            json!({"devices":d,"capabilities":scrcpy_session::profiler::CAPABILITIES}),
+                        ),
                         Err(e) => protocol::error("", "", e),
                     };
                     emit(&mut output, &v)?;

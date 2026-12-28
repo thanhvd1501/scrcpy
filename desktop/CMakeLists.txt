@@ -8,24 +8,29 @@ find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2)
 if(MSVC)
   add_compile_options(/utf-8)
 endif()
-add_library(dashboard_core STATIC src/bridge.cpp src/bridge.h src/profiles.cpp src/profiles.h)
+add_library(dashboard_core STATIC src/bridge.cpp src/bridge.h src/profiles.cpp src/profiles.h src/profiler.cpp src/profiler.h)
 target_include_directories(dashboard_core PUBLIC src)
 target_link_libraries(dashboard_core PUBLIC Qt6::Core)
 qt_add_executable(scrcpy-dashboard src/main.cpp)
+option(SCRCPY_STUDIO_STANDALONE "Use the installed Windows runtime and a separate profile catalog" OFF)
+if(WIN32 AND SCRCPY_STUDIO_STANDALONE)
+  target_compile_definitions(scrcpy-dashboard PRIVATE SCRCPY_STUDIO_STANDALONE)
+  set_target_properties(scrcpy-dashboard PROPERTIES WIN32_EXECUTABLE TRUE OUTPUT_NAME scrcpy-studio)
+endif()
 if(WIN32)
   enable_language(RC)
   target_sources(scrcpy-dashboard PRIVATE branding/dashboard.rc)
   target_include_directories(scrcpy-dashboard PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/branding")
 endif()
 target_link_libraries(scrcpy-dashboard PRIVATE dashboard_core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2)
-set(GLASS_QML_RESOURCES
+set(DASH_QML_RESOURCES
     branding/scrcpy-studio-256.png
-    qml/Main.qml qml/qmldir qml/GlassTheme.qml qml/GlassSurface.qml qml/GlassPanel.qml
-    qml/GlassButton.qml qml/GlassCheck.qml qml/GlassSpin.qml qml/GlassDialog.qml
-    qml/GlassField.qml qml/GlassArea.qml qml/GlassComboBox.qml
-    qml/art/studio-canvas.jpg qml/art/studio-frost.jpg
-    qml/art/bevel-pane.png qml/art/bevel-card.png qml/art/bevel-control.png qml/art/bevel-tiny.png)
-qt_add_resources(scrcpy-dashboard views PREFIX "/" FILES ${GLASS_QML_RESOURCES})
+    qml/Main.qml qml/qmldir qml/FluentTheme.qml qml/FluentSurface.qml
+    qml/FluentButton.qml qml/FluentCheck.qml qml/FluentSpin.qml qml/FluentDialog.qml
+    qml/FluentField.qml qml/FluentArea.qml qml/FluentComboBox.qml
+    qml/FluentGlyph.qml qml/DeviceTile.qml qml/DeviceDetail.qml qml/ProfilerPanel.qml
+    qml/NavItem.qml qml/PhoneArt.qml qml/StatusIcons.qml)
+qt_add_resources(scrcpy-dashboard views PREFIX "/" FILES ${DASH_QML_RESOURCES})
 add_executable(scrcpy-dashboard-demo src/fixture.cpp)
 target_link_libraries(scrcpy-dashboard-demo PRIVATE Qt6::Core)
 qt_add_resources(scrcpy-dashboard-demo m3_devices PREFIX "/fixtures" BASE "${CMAKE_CURRENT_SOURCE_DIR}/../engine/fixtures" FILES "${CMAKE_CURRENT_SOURCE_DIR}/../engine/fixtures/adb.txt")
@@ -59,9 +64,13 @@ if(BUILD_TESTING)
   target_link_libraries(tst_profiles PRIVATE dashboard_core Qt6::Test)
   add_test(NAME dashboard_profiles COMMAND tst_profiles)
   set_tests_properties(dashboard_profiles PROPERTIES ENVIRONMENT "SCRCPY_TEST_MANAGER=${DASH_MANAGER}" TIMEOUT 25)
+  add_executable(tst_profiler tests/tst_profiler.cpp)
+  target_link_libraries(tst_profiler PRIVATE dashboard_core Qt6::Test)
+  add_test(NAME dashboard_profiler COMMAND tst_profiler)
+  set_tests_properties(dashboard_profiler PROPERTIES TIMEOUT 20)
   add_executable(dashboard_qml_test tests/tst_qml.cpp)
-  target_link_libraries(dashboard_qml_test PRIVATE Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Test)
-  qt_add_resources(dashboard_qml_test qml_ui PREFIX "/" FILES ${GLASS_QML_RESOURCES})
+  target_link_libraries(dashboard_qml_test PRIVATE dashboard_core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Test)
+  qt_add_resources(dashboard_qml_test qml_ui PREFIX "/" FILES ${DASH_QML_RESOURCES})
   add_test(NAME dashboard_qml COMMAND dashboard_qml_test)
   set_tests_properties(dashboard_qml PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 25)
   set_tests_properties(dashboard_bridge PROPERTIES TIMEOUT 25)

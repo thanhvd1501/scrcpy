@@ -25,6 +25,10 @@ _<kbd>[Super]</kbd> is typically the <kbd>Windows</kbd> or <kbd>Cmd</kbd> key._
  | ------------------------------------------- |:-----------------------------
  | Quit                                        | <kbd>MOD</kbd>+<kbd>q</kbd>
  | Switch fullscreen mode                      | <kbd>MOD</kbd>+<kbd>f</kbd> \| <kbd>F11</kbd>
+ | Open/close presentation (Windows; no raw recording) | <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>F11</kbd> |
+ | Presentation emergency blackout                  | <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>F12</kbd> |
+ | Choose OCR source and translation target (Windows; not presenting) | <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>F9</kbd> |
+ | Select region for local OCR (Windows; software frame, not presenting) | <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>F10</kbd> |
  | Rotate display left                         | <kbd>MOD</kbd>+<kbd>←</kbd> _(left)_
  | Rotate display right                        | <kbd>MOD</kbd>+<kbd>→</kbd> _(right)_
  | Flip display horizontally                   | <kbd>MOD</kbd>+<kbd>Shift</kbd>+<kbd>←</kbd> _(left)_ \| <kbd>MOD</kbd>+<kbd>Shift</kbd>+<kbd>→</kbd> _(right)_

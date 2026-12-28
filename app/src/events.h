@@ -22,6 +22,8 @@ enum {
     SC_EVENT_AOA_OPEN_ERROR,
     SC_EVENT_DISCONNECTED_ICON_LOADED,
     SC_EVENT_DISCONNECTED_TIMEOUT,
+    SC_EVENT_OCR_RESULT, // notification only, result is retained by the bounded host
+    SC_EVENT_OCR_INVALIDATE, // source epoch changed, no image/text payload
 };
 
 bool

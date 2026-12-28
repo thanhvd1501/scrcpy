@@ -8,6 +8,134 @@ Chưa triển khai task nào của lộ trình. Bắt đầu với [B01](01-benc
 
 Chèn một mục ngay dưới tiêu đề này khi kết thúc phiên hoặc chuyển task. Khi đã có nhật ký, ưu tiên mục mới nhất và đối chiếu mã thực tế.
 
+### 2026-12-24 · O06 đa ngôn ngữ offline · model đã convert, chờ chuyển về PC
+
+- User chọn M2M100 418M nhiều ngôn ngữ offline. Native private UI F9
+  chọn source Windows/100 target M2M100 (vi mặc định), F10 kéo nhanh;
+  Windows đã có en-US và zh-Hans-CN, OCR giả thực tế cả hai PASS. Không
+  đổi/cài gói Windows; không tự nhận diện nguồn. Session software decode
+  opt-in như cũ, không đồng thời Presentation, không capture riêng tư.
+- Host chạy adapter Python riêng pipe UTF8, max input/output 32/64KiB,
+  10s timeout dịch, OCR 3s; trả OCR gốc khi model thiếu/lỗi. CTranslate2
+  4.9.4 + SentencePiece 0.2.3 repo-local CPU INT8; cache LRU 128 mục tối đa
+  2 MiB RAM mỗi phiên, xóa khi hủy/đổi ngôn ngữ/chế độ, giữ số/URL/code
+  /Unicode NFC/xuống dòng kiểm bằng 7/7 test. Không cloud inference/log text.
+- Ứng viên model nguồn chính thức revision
+  55c2e61bbf05dfb8d7abccdc3fae6fc8512fd636 và weights 1.935.796.948 B
+  SHA256 d907ea45e4e4b9db163382a6674f6218b3c59566fe06d77f4055c208b4e87ed1;
+  Windows mạng CDN reset, nguồn public-only tải và convert trên máy tạm,
+  đã xác minh đầy đủ MIT model card/sha. Archive INT8
+  m2m100-418m-ct2-int8-55c2e61.zip 499.605.413 B SHA256
+  8ab8f7e3d363e089ee13d67bc712f07baa48d14b8856add0af70d43244eddce5
+  (không gồm raw weights). Đã lưu archive riêng nhưng chuyển về Windows
+  thất bại connection; chưa có model local. Không tự retry hoặc đổi mạng.
+- **Tiếp ngay khi có file ZIP local**: chạy bằng Python3.13 x64
+  `app/ocr-worker/install_translation.py ZIP SHA256 build-ocr-translation/model`
+  (đích chưa tồn tại), kiểm source+archive+files. Sau đó
+  `benchmarks/ocr/test_translation_real.py --model build-ocr-translation/model
+  --runtime build-ocr-translation/runtime --out build-ocr-translation/real-smoke.json`.
+  Test host native với SCRCPY_TEST_OCR_WORKER, SCRCPY_TEST_OCR_IMAGE
+  (test-hello.gray8), SCRCPY_TEST_OCR_IMAGE_ZH (test-hello-zh.gray8),
+  SCRCPY_TRANSLATE_PYTHON/ SCRIPT/ RUNTIME/ MODEL đúng paths và
+  SCRCPY_TEST_OCR_EXPECT_TRANSLATION=1; no real phone. Cập nhật trạng thái
+  theo kết quả; O06 còn BLOCKED vì chưa test model thật trên Windows.
+- Build `build-ocr-multilingual-native/app/scrcpy.exe` + same server hash;
+  `build-ui-ocr-multilingual/scrcpy-dashboard.exe` + matched manager,
+  worker `build-ocr-worker/scrcpy-ocr-worker.exe`. Launcher
+  `desktop/run-dashboard.cmd` tự chọn bản mới, chỉ dùng model khi manifest
+  đã có. App cũ giữ nguyên; đóng/mở lại thủ công, chọn Dùng bản native mới
+  (Trình chiếu / OCR), Lưu profile và khởi tạo phiên software decode.
+- Native 23/23, Qt5/5, worker EN/ZH, adapter7/7, OCR+translation-host
+  no_model đúng; smoke launcher exit0, icon 10 cỡ. Không commit/push
+  hoặc sửa ZIP M6; không xóa dependency/cache cũ hoặc file người dùng.
+  Báo cáo [O01–O10](reports/O01-O10-local-ocr.md). Chưa nghiệm thu GPU,
+  real-device, human bilingual/p95/soak; O08 thủ công đến khi có số liệu.
+
+### 2026-12-24 · O01–O10 · OCR EN cục bộ thủ công, dịch BLOCKED
+
+- HEAD 0f254fe + P/D và Fluent đã làm. O01 corpus 60 synthetic (40 dev/20
+  holdout, bbox/text/reference). Worker C++/WinRT Windows.Media.Ocr en-US
+  cài sẵn, source trong app/ocr-worker, build-ocr-worker exe local. Không
+  Tesseract/model ONNX phù hợp/tokenizer dịch được cấu hình. Chưa tải gì.
+- 54 cảnh EN (6 VI không hỗ trợ), OCR CER 0,412% / holdout 0,633%, 6/6 ảnh
+  rỗng không chữ, giữ 22/25 token và cần review URL/mã. Fresh-process p95
+  sau lượt đầu 65,39 ms, peak WS 16,09 MiB; không đo latency mirror hoặc
+  dịch, không công bố độ chính xác bản dịch.
+- Native app/src/ocr/{protocol,host,frame,result_window}.* + screen/CLI:
+  OCR1 Gray8 pipe, giới hạn ảnh/reply/line, one active+latest,
+  hủy/timeout/ID, frame software ROI 960x540 copy trong biên, không GPU
+  transfer/ảnh tạm/telemetry text. Private Unicode UI, copy PC chỉ sau
+  bấm nút, hủy khi bật Presentation. Giữ manual Alt+Shift+F10 kéo, Esc
+  hủy, kết quả thiếu model hiện rõ. Không phát bản dịch giả.
+- Thêm optional profile software_decode (người dùng phải tự bật/lưu/mở
+  phiên mới, --hwdec=disabled, có thể tăng CPU), không tự đổi decoder.
+  Không sửa profile đã lưu; dùng nút **Dùng bản native mới (Trình chiếu /
+  OCR)**. Native release build-ocr-native/app/scrcpy.exe và worker build-ocr-worker
+  riêng. Qt build-ui-ocr (bản cũ manager không ghi đè được); launcher đã
+  ghép bản mới. Server cũ giữ byte-for-byte.
+- Qt CTest 5/5, Rust 20/20 + Clippy, OCR worker/protocol/host/ROI/UI
+  fixture đạt; native suite 23/23 đạt (bao gồm F10/Presentation). Không phone, không
+  tải model, không media cá nhân, không commit/push hoặc đụng ZIP.
+- **Trạng thái** O01, O03 DONE; O02/O04/O05/O07/O09/O10 VERIFY,
+  O06 BLOCKED (local EN→VI model/tokenizer/quyền phân phối), O08 DEFERRED
+  (giữ thủ công khi chưa đo chi phí thực). [Báo cáo O01–O10](reports/O01-O10-local-ocr.md).
+- **Tiếp:** có model/rights thì đo dịch và xử lý format/cache; GPU staging
+  bất đồng bộ và thử EN/video Android thật với dữ liệu tổng hợp, A/B p95,
+  soak theo kế hoạch. Chưa phát hành.
+
+### 2026-12-24 · D01–D08 · DONE D01–D07, VERIFY D08
+
+- HEAD 0f254fe + working tree P01–P07/Fluent. Triển khai native Windows
+  Presentation Mode trong app/src/presentation/{geometry,presentation}.*
+  cùng screen.c/.h + options/CLI; hai SDL renderer độc lập software (editor
+  và audience), giữ cửa sổ điều khiển gốc. Frame RGBA, mask đen đục cuối,
+  nearest, revision, manual LIVE, cấp đen ngay, mất nguồn/geometry/đích
+  bắt xác nhận lại. Phím Alt+Shift+F11 mở/thoát, F12 cùng modifier blackout.
+- Rust/Qt profile boolean tùy chọn presentation + chặn ghi gốc, CLI chặn
+  V4L2/camera/OTG/không video, giữ profile cũ. Thêm nút **Dùng bản native
+  trình chiếu**, lưu profile mới; không sửa file profile người dùng.
+- Native release mới build-presentation-native, đường cũ không relink
+  được do Windows Permission denied; giữ nguyên. Copy đúng server sẵn có.
+  Qt launcher build-ui-profiler + manager mới; swscale cục bộ sẵn có.
+- Native suite 19/19 (fixture kiểm 149 lần present, 127 đen, 22 masked,
+  4 chú thích, 0 pixel cấm, 20 open/close), Rust 20/20 + Clippy, Qt CTest
+  5/5. Native --version exit 0; CLI presentation+raw recording exit 1,
+  không tạo file. Test route input local qua real decoder + fake controller.
+- [Báo cáo D01–D08](reports/D01-D08-presentation-mode.md). D08 còn capture
+  DWM/app họp ảnh synthetic, nhiều DPI/USB/LAN/hardware reset, A/B p95 và
+  kiểm CPU/RAM. Chưa nghiệm thu bảo mật cho nội dung thật. Không ghép
+  replay gốc, không đụng Android/ZIP, không commit/push/release.
+
+### 2026-12-24 · P01–P08 · DONE P01–P07, VERIFY P08
+
+- HEAD 0f254fe. Giữ các thay đổi Fluent Light, icon WebP người dùng,
+  bảy tùy chọn màn hình và tài liệu prompt 10/11 đang có; không làm 08/10/11.
+- Đọc đường FPS native → metrics.json → NativeMetrics → get_metrics →
+  Bridge → QML. Thêm capability profiler_v1, sampler Windows/ADB tùy
+  chọn lease 4 giây, giới hạn một job/serial/manager, tuổi mẫu theo clock PC,
+  hủy khi stop và nối tiếp độ mới/generation. Native, ADB server, codec,
+  renderer, recording không đổi.
+- Qt có tab **Hiệu năng**, lịch sử 900 mẫu/phiên, tối đa 8 phiên, 4 trục
+  FPS/%/MiB/°C, giữ biểu đồ và CSV không ghi đè/serial/path. Tắt sampler
+  vẫn giữ đường FPS cũ. Không xem/chụp màn hình điện thoại thật.
+- Sửa lỗi nhấp nháy thẻ: trước đó full snapshot từ Bridge tạo lại model JS
+  của GridView khi FPS hoặc streamingMs đổi. Giữ ListModel theo serial, chỉ
+  đổi role hiển thị, không tạo lại delegate do metrics. Regression kiểm
+  delegate/ảnh tồn tại qua snapshot, reorder, trạng thái, lọc.
+- Bổ sung **Quản lý mẫu đã lưu → Xóa mẫu** có xác nhận theo path, bảo vệ
+  preset có sẵn, profile bên ngoài/đang chọn/được manager giữ, kiểm tra
+  directory/file canonical + link, chặn xóa khi còn app Windows khác.
+  Không sửa/xóa profile người dùng khi test; test chỉ trên thư mục tạm.
+- Rust 19/19, Clippy sạch; CTest 5/5 và QtTest 27/27 (assertion tạo hardlink
+  chưa chạy được do Win32 access denied). Hai lượt smoke 2 peer synthetic
+  xác minh ADB treo không chặn stop và 5 snapshot của peer còn lại, FPS 0
+  hợp lệ. Chi tiết: [P01–P08](reports/P01-P08-performance-profiler.md).
+- **Tiếp:** P08 kiểm USB & LAN thật, camera/đối chiếu frame A/B, 30 phút
+  và memory plateau, CPU/RAM cùng PID, khác model Android/permission;
+  không suy diễn ngưỡng p95 <5% từ fixture. Không commit, push hoặc repack ZIP.
+- Bản chạy mới build-ui-profiler có manager ghép cùng; launcher
+  desktop/run-dashboard.cmd, thêm demo để chạy không thiết bị.
+
 ### 2026-12-23 · Prompt 07: X07 Replay 30 giây, nguyên mẫu offline
 
 - Chọn riêng X07. Từ repo: `experiments\replay\run.cmd demo` (build nếu cần bằng `experiments\replay\build.cmd release`). Replay thử dùng file tổng hợp, không tự ghi màn hình/bật ADB; không thay sản phẩm, dashboard, gói M6 hoặc nhánh thử khác.

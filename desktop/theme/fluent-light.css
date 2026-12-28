@@ -1,0 +1,23 @@
+/* Portable design-token reference. The Qt dashboard renders FluentTheme.qml natively. */
+:root {
+  color-scheme: light;
+  --mica-canvas: #f3f3f3;
+  --mica-rail: #f1f3f6;
+  --card: rgb(255 255 255 / 85%);
+  --card-border: rgb(0 0 0 / 6%);
+  --control-border: rgb(0 0 0 / 15%);
+  --text: #1a1a1a;
+  --text-secondary: #5d5d5d;
+  --accent: #0067c0;
+  --accent-hover: #005fb8;
+  --success: #0f7b0f;
+  --success-surface: #dff6dd;
+  --warning: #9d5d00;
+  --warning-surface: #fff4ce;
+  --danger: #c42b1c;
+  --danger-surface: #fde7e9;
+  --card-radius: 8px;
+  --control-radius: 5px;
+  --page-transition: 160ms;
+  --ui-font: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", Inter, sans-serif;
+}

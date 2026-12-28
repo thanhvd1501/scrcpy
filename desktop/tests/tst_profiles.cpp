@@ -7,6 +7,12 @@
 #include <QJsonDocument>
 #include <QTemporaryDir>
 #include <QtTest>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#else
+#include <cerrno>
+#include <unistd.h>
+#endif
 
 class ProfileTest : public QObject {
     Q_OBJECT
@@ -14,6 +20,7 @@ private slots:
     void immutableAndExport();
     void importRejectsMalformed();
     void sessionOptionsArePinnedAndRoundTrip();
+    void deleteOnlyManagedUnpinnedProfile();
 private:
     static QString manager() {
         QString path = qEnvironmentVariable("SCRCPY_TEST_MANAGER");
@@ -112,6 +119,7 @@ void ProfileTest::sessionOptionsArePinnedAndRoundTrip() {
     QVERIFY(!p.valid());
     p.setSessionOption("no_control",false);
     p.setSessionOption("fullscreen",true);
+    p.setSessionOption("presentation",true);
     // Editing unrelated fields must retain every switch.
     p.setDraft(p.binary(),p.recordDir(),75,p.bitrate(),"h265",false);
     QVERIFY(p.valid() && p.dirty());
@@ -122,7 +130,12 @@ void ProfileTest::sessionOptionsArePinnedAndRoundTrip() {
     p.exportArgs("usb02"); QTRY_VERIFY_WITH_TIMEOUT(!p.busy(),7000);
     const auto argv=QJsonDocument::fromJson(p.exportJson().toUtf8()).object()["args"].toArray();
     QVERIFY(argv.contains("--turn-screen-off") && argv.contains("--fullscreen"));
+    QVERIFY(argv.contains("--presentation"));
     QVERIFY(!argv.contains("--no-control"));
+    p.exportArgs("usb02",true);
+    QVERIFY(!p.busy());
+    QVERIFY(p.exportJson().isEmpty()); // export never suggests an unmasked raw recording
+    QVERIFY(!p.error().isEmpty());
     Profiles imported(manager(),legacy); QTRY_VERIFY_WITH_TIMEOUT(!imported.busy(),7000);
     imported.loadFrom(saved); QTRY_VERIFY_WITH_TIMEOUT(!imported.busy(),7000);
     QVERIFY2(imported.dirty() && imported.valid(),qPrintable(imported.error()));
@@ -164,6 +177,84 @@ void ProfileTest::importRejectsMalformed() {
     p.save();
     QVERIFY(p.dirty());
     QCOMPARE(get(first), draft(dir, 60));
+}
+
+void ProfileTest::deleteOnlyManagedUnpinnedProfile() {
+    QTemporaryDir managed, external;
+    QVERIFY(managed.isValid() && external.isValid());
+    const auto builtin = managed.filePath("preset.json");
+    const auto outside = external.filePath("profile-00000000-0000-4000-8000-000000000001.json");
+    const auto arbitrary = managed.filePath("not-a-saved-profile.json");
+    const auto other = managed.filePath("profile-00000000-0000-4000-8000-000000000002.json");
+    const auto link = managed.filePath("profile-00000000-0000-4000-8000-000000000003.json");
+    QVERIFY(put(builtin, draft(managed, 60)));
+    QVERIFY(put(outside, draft(external, 90)));
+    QVERIFY(put(arbitrary, draft(managed, 30)));
+    QVERIFY(put(other, draft(managed, 100)));
+    // A hardlink with a valid-looking app filename cannot be authorized.
+#ifdef Q_OS_WIN
+    const auto linkNative = QDir::toNativeSeparators(link);
+    const auto outsideNative = QDir::toNativeSeparators(outside);
+    const bool linked = CreateHardLinkW(reinterpret_cast<LPCWSTR>(linkNative.utf16()),
+                                       reinterpret_cast<LPCWSTR>(outsideNative.utf16()), nullptr);
+    const unsigned long linkError = linked ? 0 : GetLastError();
+#else
+    const bool linked = (::link(QFile::encodeName(outside).constData(), QFile::encodeName(link).constData()) == 0);
+    const unsigned long linkError = linked ? 0 : static_cast<unsigned long>(errno);
+#endif
+    if (!linked)
+        qWarning("Hardlink creation unavailable (OS error %lu); link-specific coverage skipped (all other deletion assertions still run).", linkError);
+    Profiles p(manager(), builtin);
+    p.setCatalog({builtin, outside, arbitrary, other, link});
+    QTRY_VERIFY_WITH_TIMEOUT(!p.busy(), 7000);
+    QVERIFY(p.savedProfiles().isEmpty());
+    QVERIFY(!p.deleteSavedProfile(other)); // No managed scope was installed.
+    QString pinned;
+    p.setDeletionScope(managed.path(), [&](const QString &file) { return file == pinned; });
+    QCOMPARE(p.savedProfiles().size(), 1);
+    QCOMPARE(p.savedProfiles().first().toMap().value("path").toString(), other);
+    for (const auto &path : {builtin, outside, arbitrary, link, managed.filePath("../unexpected.json")}) {
+        QVERIFY(!p.deletionBlockReason(path).isEmpty());
+        QVERIFY(!p.deleteSavedProfile(path));
+    }
+    p.setDraft(p.binary(), p.recordDir(), 75, p.bitrate(), p.codec(), p.audioOnly());
+    p.save();
+    QTRY_VERIFY_WITH_TIMEOUT(!p.busy(), 7000);
+    QVERIFY2(!p.dirty(), qPrintable(p.error()));
+    const auto saved = p.profilePath();
+    QVERIFY(saved != builtin && QFileInfo(saved).isFile());
+    QCOMPARE(p.savedProfiles().size(), 2);
+    QVERIFY(!p.deleteSavedProfile(saved)); // The current selection is protected.
+
+    p.applyPreset(0);
+    QTRY_VERIFY_WITH_TIMEOUT(!p.busy(), 7000);
+    QCOMPARE(p.profilePath(), builtin);
+    p.setSessionOption("fullscreen", true); // Leave unsaved configuration intact.
+    QVERIFY(p.dirty());
+    const auto options = p.sessionOptions();
+    pinned = saved;
+    QVERIFY(!p.deletionBlockReason(saved).isEmpty());
+    QVERIFY(!p.deleteSavedProfile(saved));
+    QVERIFY(QFileInfo(saved).isFile());
+    pinned.clear();
+    QVERIFY(p.deletionBlockReason(saved).isEmpty());
+    // Recheck live guard on deletion, not just when confirmation was opened.
+    pinned = saved;
+    QVERIFY(!p.deleteSavedProfile(saved));
+    pinned.clear();
+    QVERIFY2(p.deleteSavedProfile(saved), qPrintable(p.error()));
+    QVERIFY(!QFileInfo::exists(saved));
+    QCOMPARE(p.savedProfiles().size(), 1);
+    QVERIFY(!p.presetNames().contains(QFileInfo(saved).completeBaseName()));
+    QCOMPARE(p.profilePath(), builtin);
+    QCOMPARE(p.sessionOptions(), options);
+    QVERIFY(p.dirty());
+    QVERIFY(!p.deleteSavedProfile(saved)); // No second deletion of stale path.
+    QCOMPARE(get(builtin), draft(managed, 60));
+    QCOMPARE(get(outside), draft(external, 90));
+    QCOMPARE(get(arbitrary), draft(managed, 30));
+    QCOMPARE(get(other), draft(managed, 100));
+    if (linked) QVERIFY(QFileInfo(link).exists());
 }
 
 QTEST_GUILESS_MAIN(ProfileTest)

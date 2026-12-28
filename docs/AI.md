@@ -17,6 +17,8 @@ Get-Command meson,ninja,adb,java,git -ErrorAction SilentlyContinue
 
 ## 2. Chọn việc
 
+- Với tính năng bổ sung, P01–P08 thuộc [Profiler](09-performance-profiler.md), D01–D08 thuộc [Presentation](10-presentation-mode.md), O01–O10 thuộc [OCR](11-ocr-translation.md). Chọn đúng bảng của yêu cầu, không chạy lại kế hoạch lõi theo thứ tự số. Đóng task bằng trạng thái trong bảng và bằng chứng trong HANDOFF. Đối chiếu kiểm thử kết hợp trong README khi chuẩn bị tích hợp.
+
 - ID người dùng chỉ định được ưu tiên. Nếu không chỉ định, tiếp tục task DOING trong phạm vi, sau đó chọn TODO đủ điều kiện theo thứ tự file và dòng. Dấu `-` nghĩa là không cần task trước. Các ID cùng ô đều phải DONE. Mã M lấy từ bảng cuối README.
 - Khi thiếu điều kiện, ghi rõ trở ngại và làm task độc lập tiếp theo trong phạm vi. B04 và B09 có thể phát triển bằng fixture khi chưa có Android. Nếu thiếu compiler, vẫn viết test nhưng để VERIFY cho đến khi chạy được. Không suy diễn hiệu năng từ fixture.
 - TODO → DOING → VERIFY → DONE. VERIFY dùng khi đã có sản phẩm nhưng thiếu kiểm chứng. BLOCKED dùng khi chưa thể tiếp tục triển khai. Khi môi trường thay đổi, kiểm tra lại hai trạng thái này. DEFERRED dành cho nhánh có điều kiện chưa được chọn, kèm lý do trong bàn giao. X01–X07 chỉ mở khi được giao.

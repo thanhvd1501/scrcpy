@@ -138,8 +138,14 @@ fn native_session_options_are_strict_optional_and_compatible() {
         "no_control",
         "fullscreen",
         "always_on_top",
+        "presentation",
+        "software_decode",
     ] {
-        let flag = format!("--{}", key.replace('_', "-"));
+        let flag = if key == "software_decode" {
+            "--hwdec=disabled".into()
+        } else {
+            format!("--{}", key.replace('_', "-"))
+        };
         let mut doc = json!({});
         doc[key] = json!(true);
         let mut p = parse(doc.clone()).unwrap();
@@ -153,7 +159,13 @@ fn native_session_options_are_strict_optional_and_compatible() {
         assert!(audio.iter().any(|s| s == "--no-video"));
         assert_eq!(
             audio.contains(&flag),
-            !["always_on_top", "fullscreen"].contains(&key)
+            ![
+                "always_on_top",
+                "fullscreen",
+                "presentation",
+                "software_decode"
+            ]
+            .contains(&key)
         );
         if [
             "turn_screen_off",
@@ -175,4 +187,26 @@ fn native_session_options_are_strict_optional_and_compatible() {
     ] {
         assert!(parse(invalid).is_err());
     }
+}
+
+#[test]
+fn profiler_extension_is_explicit_and_limited_to_metrics() {
+    let request = |kind, profiler| {
+        protocol::parse(
+            json!({
+                "version":1,"session_id":"desk","request_id":"a","type":kind,"profiler":profiler
+            })
+            .to_string()
+            .as_bytes(),
+        )
+    };
+    let old = protocol::parse(
+        br#"{"version":1,"session_id":"desk","request_id":"a","type":"get_metrics"}"#,
+    )
+    .unwrap();
+    assert_eq!(old.profiler, None);
+    assert_eq!(request("get_metrics", true).unwrap().profiler, Some(true));
+    assert_eq!(request("get_metrics", false).unwrap().profiler, Some(false));
+    assert!(request("stop", true).is_err());
+    assert!(request("retry", false).is_err());
 }

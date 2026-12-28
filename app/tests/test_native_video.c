@@ -11,6 +11,7 @@
 #include "decoder.h"
 #include "events.h"
 #include "screen.h"
+#include "presentation/presentation.h"
 #include "session_ipc.h"
 #include "session_metrics.h"
 #include "audio_player.h"
@@ -92,12 +93,286 @@ unavailable_texture(struct sc_interop *interop, const AVFrame *frame) {
     return false; // controlled failure at the texture-import boundary
 }
 
+struct fake_input {
+    struct sc_key_processor kp;
+    struct sc_mouse_processor mp;
+    unsigned keys, clicks, motions, touches, texts;
+};
+
+static void
+fake_key(struct sc_key_processor *kp, const struct sc_key_event *e, uint64_t ack) {
+    (void) e;
+    (void) ack;
+    ++container_of(kp, struct fake_input, kp)->keys;
+}
+
+static void
+fake_text(struct sc_key_processor *kp, const struct sc_text_event *e) {
+    (void) e;
+    ++container_of(kp, struct fake_input, kp)->texts;
+}
+
+static void
+fake_click(struct sc_mouse_processor *mp, const struct sc_mouse_click_event *e) {
+    (void) e;
+    ++container_of(mp, struct fake_input, mp)->clicks;
+}
+
+static void
+fake_motion(struct sc_mouse_processor *mp, const struct sc_mouse_motion_event *e) {
+    (void) e;
+    ++container_of(mp, struct fake_input, mp)->motions;
+}
+
+static void
+fake_touch(struct sc_mouse_processor *mp, const struct sc_touch_event *e) {
+    (void) e;
+    ++container_of(mp, struct fake_input, mp)->touches;
+}
+
+static void
+route_key(struct sc_screen *s, SDL_WindowID id, SDL_Keycode key, SDL_Scancode sc,
+          SDL_Keymod mods, bool down) {
+    // SDL_Event is a union whose first member is the scalar type. Initialize
+    // the entire storage, including key.repeat, not just that first member.
+    SDL_Event e;
+    SDL_zero(e);
+    e.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+    e.key.windowID = id;
+    e.key.key = key;
+    e.key.scancode = sc;
+    e.key.mod = mods;
+    e.key.down = down;
+    e.key.repeat = false;
+    assert(sc_screen_handle_event(s, &e));
+}
+
+static void
+route_click(struct sc_screen *s, SDL_WindowID id, float x, float y, bool down) {
+    SDL_Event e;
+    SDL_zero(e);
+    e.type = down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
+    e.button.windowID = id;
+    e.button.which = 1; // ordinary mouse, not a duplicated touch
+    e.button.button = SDL_BUTTON_LEFT;
+    e.button.down = down;
+    e.button.clicks = 1;
+    e.button.x = x;
+    e.button.y = y;
+    assert(sc_screen_handle_event(s, &e));
+}
+
+static SDL_Window *
+presentation_window(const char *prefix) {
+    int count;
+    SDL_Window **windows = SDL_GetWindows(&count);
+    assert(windows);
+    SDL_Window *match = NULL;
+    for (int i = 0; i < count; ++i) {
+        const char *title = SDL_GetWindowTitle(windows[i]);
+        if (title && !strncmp(title, prefix, strlen(prefix))) {
+            assert(!match);
+            match = windows[i];
+        }
+    }
+    SDL_free(windows);
+    return match;
+}
+
+static void
+presentation_toggle(struct sc_screen *s) {
+    SDL_WindowID main_id = SDL_GetWindowID(s->window);
+    route_key(s, main_id, SDLK_F11, SDL_SCANCODE_F11,
+              SDL_KMOD_LALT | SDL_KMOD_LSHIFT, true);
+    // Modifiers released first: the chord's key-up must still be local.
+    route_key(s, main_id, SDLK_F11, SDL_SCANCODE_F11, SDL_KMOD_NONE, false);
+}
+
+static void
+ocr_selection_fixture(struct sc_screen *s) {
+    assert(s->ocr_frame_valid && !s->ocr_selecting);
+    assert(s->ocr_worker && s->video && s->window_shown && !s->camera);
+    assert(!s->disconnected && !s->paused && !s->presentation);
+    assert(!s->im.mouse_buttons_state && !s->frame->hw_frames_ctx);
+    sc_mutex_lock(&s->mutex);
+    assert(s->ocr_epoch == s->ocr_source_epoch);
+    sc_mutex_unlock(&s->mutex);
+    static const struct sc_mouse_processor_ops ops = {
+        .process_mouse_click = fake_click,
+        .process_mouse_motion = fake_motion,
+    };
+    struct fake_input input = {.mp.ops = &ops};
+    struct sc_controller sentinel = {0};
+    assert(!s->im.mp && !s->im.controller);
+    s->im.mp = &input.mp;
+    s->im.controller = &sentinel;
+    SDL_WindowID id = SDL_GetWindowID(s->window);
+    assert(id);
+    route_key(s, id, SDLK_F10, SDL_SCANCODE_F10, SDL_KMOD_LALT | SDL_KMOD_LSHIFT, true);
+    assert(s->ocr_shortcut_held);
+    assert(s->ocr_selecting && !s->ocr_window && !s->ocr_host);
+    route_key(s, id, SDLK_F10, SDL_SCANCODE_F10, SDL_KMOD_NONE, false);
+    assert(s->ocr_selecting && !s->ocr_window && !s->ocr_host);
+    int w, h;
+    assert(SDL_GetWindowSize(s->window, &w, &h));
+    route_click(s, id, w / 2.f - 3, h / 2.f - 3, true);
+    assert(s->ocr_dragging && s->ocr_drag_valid && !input.clicks);
+    SDL_Event e;
+    SDL_zero(e);
+    e.type = SDL_EVENT_MOUSE_MOTION;
+    e.motion.windowID = id;
+    e.motion.which = 1;
+    e.motion.x = w / 2.f + 3;
+    e.motion.y = h / 2.f + 3;
+    assert(sc_screen_handle_event(s, &e));
+    assert(s->ocr_drag_valid && s->ocr_roi.x1 > s->ocr_roi.x0 && !input.motions);
+    route_key(s, id, SDLK_ESCAPE, SDL_SCANCODE_ESCAPE, SDL_KMOD_NONE, true);
+    route_key(s, id, SDLK_ESCAPE, SDL_SCANCODE_ESCAPE, SDL_KMOD_NONE, false);
+    assert(!s->ocr_selecting && !s->ocr_dragging && !s->ocr_roi_valid);
+    route_click(s, id, w / 2.f + 3, h / 2.f + 3, false);
+    assert(!input.clicks); // release of the interrupted local drag is not Android input
+    route_click(s, id, w / 2.f, h / 2.f, true);
+    route_click(s, id, w / 2.f, h / 2.f, false);
+    assert(input.clicks == 2); // ordinary control restored
+    assert(!s->ocr_window && !s->ocr_host); // no OS UI/worker used by this test
+    s->im.mp = NULL;
+    s->im.controller = NULL;
+}
+
+static void
+presentation_input_fixture(struct sc_screen *screen) {
+    assert(screen->presentation && screen->presentation_epoch_valid);
+    assert(screen->presentation_epoch == 1);
+    SDL_Window *private_window =
+        presentation_window("scrcpy - Presentation PRIVATE editor #");
+    SDL_Window *audience =
+        presentation_window("scrcpy - Presentation audience #");
+    assert(private_window && audience && screen->window_shown);
+    SDL_WindowID main_id = SDL_GetWindowID(screen->window);
+    SDL_WindowID private_id = SDL_GetWindowID(private_window);
+    SDL_WindowID audience_id = SDL_GetWindowID(audience);
+    assert(main_id != private_id && main_id != audience_id && private_id != audience_id);
+    route_key(screen, main_id, SDLK_F10, SDL_SCANCODE_F10,
+              SDL_KMOD_LALT | SDL_KMOD_LSHIFT, true);
+    route_key(screen, main_id, SDLK_F10, SDL_SCANCODE_F10, SDL_KMOD_NONE, false);
+    assert(screen->presentation && !screen->ocr_selecting && !screen->ocr_window && !screen->ocr_host);
+    static const struct sc_key_processor_ops kp_ops = {
+        .process_key = fake_key,
+        .process_text = fake_text,
+    };
+    static const struct sc_mouse_processor_ops mp_ops = {
+        .process_mouse_click = fake_click,
+        .process_mouse_motion = fake_motion,
+        .process_touch = fake_touch,
+    };
+    struct fake_input f = {.kp.ops = &kp_ops, .mp.ops = &mp_ops};
+    // No controller socket/thread: a plain primary click is passed only to
+    // the fake mouse processor. Keyboard/text/touch similarly terminate here.
+    struct sc_controller sentinel = {0};
+    assert(!screen->im.kp && !screen->im.mp && !screen->im.controller);
+    screen->im.kp = &f.kp;
+    screen->im.mp = &f.mp;
+    screen->im.controller = &sentinel;
+    SDL_Keymod mods = SDL_GetModState();
+    SDL_SetModState(SDL_KMOD_NONE);
+
+    // Prove the fake processors are actually reachable by normal events.
+    route_key(screen, main_id, SDLK_A, SDL_SCANCODE_A, SDL_KMOD_NONE, true);
+    route_key(screen, main_id, SDLK_A, SDL_SCANCODE_A, SDL_KMOD_NONE, false);
+    int w, h;
+    assert(SDL_GetWindowSize(screen->window, &w, &h));
+    route_click(screen, main_id, w / 2.f, h / 2.f, true);
+    route_click(screen, main_id, w / 2.f, h / 2.f, false);
+    SDL_Event e;
+    SDL_zero(e);
+    e.type = SDL_EVENT_MOUSE_MOTION;
+    e.motion.windowID = main_id;
+    e.motion.which = 1;
+    e.motion.x = w / 2.f;
+    e.motion.y = h / 2.f;
+    assert(sc_screen_handle_event(screen, &e));
+    SDL_zero(e);
+    e.type = SDL_EVENT_TEXT_INPUT;
+    e.text.windowID = main_id;
+    e.text.text = "fixture";
+    assert(sc_screen_handle_event(screen, &e));
+    SDL_zero(e);
+    e.type = SDL_EVENT_FINGER_DOWN;
+    e.tfinger.windowID = main_id;
+    e.tfinger.x = e.tfinger.y = .5f;
+    assert(sc_screen_handle_event(screen, &e));
+    e.type = SDL_EVENT_FINGER_UP;
+    assert(sc_screen_handle_event(screen, &e));
+    assert(f.keys == 2 && f.clicks == 2 && f.motions == 1 && f.touches == 2 && f.texts == 1);
+
+    // The same keyboard/mouse inputs on the accessory surfaces are local.
+    route_key(screen, private_id, SDLK_A, SDL_SCANCODE_A, SDL_KMOD_NONE, true);
+    route_key(screen, private_id, SDLK_A, SDL_SCANCODE_A, SDL_KMOD_NONE, false);
+    assert(SDL_GetWindowSize(private_window, &w, &h));
+    route_click(screen, private_id, w / 2.f, h / 2.f, true);
+    route_click(screen, private_id, w / 2.f, h / 2.f, false);
+    route_click(screen, audience_id, 20, 20, true);
+    route_click(screen, audience_id, 20, 20, false);
+    SDL_zero(e);
+    e.type = SDL_EVENT_MOUSE_MOTION;
+    e.motion.windowID = private_id;
+    e.motion.which = 1;
+    e.motion.x = w / 2.f;
+    e.motion.y = h / 2.f;
+    e.motion.state = SDL_BUTTON_LMASK;
+    assert(sc_screen_handle_event(screen, &e));
+    SDL_zero(e);
+    e.type = SDL_EVENT_TEXT_INPUT;
+    e.text.windowID = private_id;
+    e.text.text = "fixture";
+    assert(sc_screen_handle_event(screen, &e));
+    SDL_zero(e);
+    e.type = SDL_EVENT_FINGER_DOWN;
+    e.tfinger.windowID = private_id;
+    e.tfinger.x = e.tfinger.y = .5f;
+    assert(sc_screen_handle_event(screen, &e));
+    assert(f.keys == 2 && f.clicks == 2 && f.motions == 1 && f.touches == 2 && f.texts == 1);
+
+    // Local emergency blackout and geometry invalidation. The presenter
+    // pixel fixture separately verifies what is actually drawn.
+    route_key(screen, private_id, SDLK_RETURN, SDL_SCANCODE_RETURN, SDL_KMOD_NONE, true);
+    route_key(screen, main_id, SDLK_F12, SDL_SCANCODE_F12,
+              SDL_KMOD_LALT | SDL_KMOD_LSHIFT, true);
+    route_key(screen, main_id, SDLK_F12, SDL_SCANCODE_F12, SDL_KMOD_NONE, false);
+    assert(screen->presentation && f.keys == 2);
+    sc_screen_set_orientation(screen, SC_ORIENTATION_180);
+    assert(!screen->presentation_epoch_valid && screen->presentation);
+
+    // Closing the audience is not a quit of the main SDL control window.
+    SDL_zero(e);
+    e.type = SDL_EVENT_WINDOW_CLOSE_REQUESTED;
+    e.window.windowID = audience_id;
+    assert(sc_screen_handle_event(screen, &e));
+    assert(!screen->presentation && screen->window_shown && !screen->disconnected);
+    assert(SDL_GetWindowFromID(main_id) == screen->window);
+    // Queued private-window events after its destruction must not reach input.
+    route_key(screen, private_id, SDLK_A, SDL_SCANCODE_A, SDL_KMOD_NONE, true);
+    route_click(screen, audience_id, 20, 20, true);
+    assert(f.keys == 2 && f.clicks == 2 && f.motions == 1 && f.touches == 2 && f.texts == 1);
+    assert(!sc_dequeue_event(SDL_EVENT_QUIT, &e));
+    route_key(screen, main_id, SDLK_A, SDL_SCANCODE_A, SDL_KMOD_NONE, true);
+    assert(f.keys == 3); // control still routes after closing the presentation
+    SDL_SetModState(mods);
+    screen->im.kp = NULL;
+    screen->im.mp = NULL;
+    screen->im.controller = NULL;
+}
+
 static void
 flow(bool interrupt_backlog) {
     struct sc_screen_params sp = {
         .video = true, .window_title = "native-video-fixture",
         .window_width = 128, .window_height = 96, .render_fit = SC_RENDER_FIT_LETTERBOX,
         .hwdec_mode = SC_HWDEC_MODE_AUTO,
+        .presentation_allowed = !interrupt_backlog,
+        // Selection-only fixture: never submit, spawn or display a native OCR
+        // result window. No path must be resolved or accessed.
+        .ocr_worker = interrupt_backlog ? NULL : "fixture-only-not-executed",
     };
     struct sc_screen screen = {0};
     assert(sc_screen_init(&screen, &sp));
@@ -141,6 +416,11 @@ flow(bool interrupt_backlog) {
     assert(sink->ops->open(sink, par, &s));
     avcodec_parameters_free(&par);
     event(&screen, SC_EVENT_OPEN_WINDOW);
+    if (interrupt_backlog) {
+        // Unsafe session (e.g. recording) must not open via the local shortcut.
+        presentation_toggle(&screen);
+        assert(!screen.presentation);
+    }
     assert(sc_decoder_start(&d));
 
     enum { COUNT = 12 };
@@ -192,9 +472,13 @@ flow(bool interrupt_backlog) {
         assert(!screen.resume_frame && screen.frame->pts == COUNT - 1);
         assert(screen.frame_size.width == 32 && screen.frame_size.height == 64);
         assert(screen.frame->data[0][0] == 35 + COUNT - 1);
+        event(&screen, SC_EVENT_OCR_INVALIDATE);
+        ocr_selection_fixture(&screen);
         sc_screen_set_orientation(&screen, SC_ORIENTATION_90);
         assert(screen.content_size.width == 64 && screen.content_size.height == 32);
         sc_screen_resize_to_pixel_perfect(&screen);
+        presentation_toggle(&screen);
+        assert(screen.presentation && !screen.presentation_epoch_valid);
         // Exercise the screen's texture failure path instead of reporting a
         // successful present. This is a fixture, not a driver-failure claim.
         AVFrame *extra = av_frame_clone(screen.frame);
@@ -217,6 +501,10 @@ flow(bool interrupt_backlog) {
         assert(screen.frame_sink.ops->push(&screen.frame_sink, extra) == SC_SINK_OK);
         av_frame_free(&extra);
         event(&screen, SC_EVENT_NEW_FRAME);
+        presentation_input_fixture(&screen);
+        sc_mutex_lock(&d.mutex);
+        assert(!d.stopped && !d.ended); // decoder remains running after audience closes
+        sc_mutex_unlock(&d.mutex);
         sc_decoder_stop(&d); // including the empty-queue wait path
     } else {
         // Quit while an unconsumed NEW_FRAME is pending.

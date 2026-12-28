@@ -354,6 +354,7 @@ scrcpy(struct scrcpy_options *options) {
     struct sc_telemetry *telemetry = NULL;
 
     char *session_ready = sc_get_env("SCRCPY_SESSION_READY");
+    char *ocr_worker_env = options->ocr_worker ? NULL : sc_get_env("SCRCPY_OCR_WORKER");
     SDL_TimerID parent_watch = 0;
     char *metrics_path = session_ready && options->video_playback
                        ? sc_get_env("SCRCPY_SESSION_METRICS") : NULL;
@@ -853,6 +854,10 @@ aoa_complete:
             .video = options->video_playback,
             .camera = options->video_source == SC_VIDEO_SOURCE_CAMERA,
             .flex_display = options->flex_display,
+            .presentation_allowed = sc_presentation_allowed(options),
+            .presentation_open = options->presentation,
+            .presentation_display = options->presentation_display,
+            .ocr_worker = options->ocr_worker ? options->ocr_worker : ocr_worker_env,
             .controller = controller,
             .fp = fp,
             .kp = kp,
@@ -1262,6 +1267,7 @@ release:
         SDL_RemoveTimer(parent_watch);
     }
     free(session_ready);
+    free(ocr_worker_env);
     if (session_metrics) {
         sc_session_metrics_close(session_metrics);
     }

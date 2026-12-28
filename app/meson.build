@@ -29,6 +29,12 @@ src = [
     'src/options.c',
     'src/packet_merger.c',
     'src/present_samples.c',
+    'src/presentation/geometry.c',
+    'src/presentation/presentation.c',
+    'src/ocr/protocol.c',
+    'src/ocr/host.c',
+    'src/ocr/frame.c',
+    'src/ocr/result_window.c',
     'src/receiver.c',
     'src/recorder.c',
     'src/scrcpy.c',
@@ -155,8 +161,16 @@ dependencies = [
     dependency('libavcodec', version: '>= 60.3', static: static),
     dependency('libavutil', version: '>= 58.2', static: static),
     dependency('libswresample', static: static),
+    dependency('libswscale', static: static),
     dependency('sdl3', version: '>= 3.2.0', static: static),
 ]
+math_dep = cc.find_library('m', required: false)
+if math_dep.found()
+    dependencies += math_dep
+endif
+if host_machine.system() == 'windows'
+    dependencies += [cc.find_library('user32'), cc.find_library('gdi32')]
+endif
 
 if v4l2_support
     dependencies += dependency('libavdevice', static: static)
@@ -282,7 +296,42 @@ if get_option('buildtype') == 'debug'
         include_directories: src_dir, dependencies: dependencies)
     test('test_native_video', native_video_test,
          env: ['SCRCPY_ICON_DIR=' + meson.current_source_dir() / 'data'])
+    presentation_window_test = executable('test_presentation_window',
+        ['tests/test_presentation_window.c', 'src/presentation/presentation.c',
+         'src/presentation/geometry.c'],
+        include_directories: src_dir, dependencies: dependencies,
+        c_args: ['-DSC_PRESENTATION_TEST', '-DSC_TEST'])
+    test('test_presentation_window', presentation_window_test,
+         env: ['SDL_VIDEO_DRIVER=offscreen', 'SDL_VIDEODRIVER=offscreen'])
+    if host_machine.system() == 'windows'
+        ocr_window_test = executable('test_ocr_result_window',
+            ['tests/test_ocr_result_window.c','src/ocr/result_window.c'],
+            include_directories: src_dir, dependencies: dependencies,
+            c_args: ['-DSC_OCR_RESULT_TEST','-DSC_TEST'])
+        test('test_ocr_result_window', ocr_window_test)
+        ocr_host_test = executable('test_ocr_host',
+            ['tests/test_ocr_host.c','src/ocr/host.c','src/ocr/protocol.c'],
+            objects: scrcpy_bin.extract_objects([
+                'src/sys/win/process.c','src/util/process.c','src/util/command.c',
+                'src/util/str.c','src/util/strbuf.c','src/util/log.c',
+                'src/util/thread.c','src/util/tick.c','src/compat.c']),
+            include_directories: src_dir, dependencies: dependencies,
+            c_args: ['-DSC_OCR_TEST','-DSC_TEST'])
+        # Optional worker supplied explicitly via SCRCPY_TEST_OCR_WORKER.
+        # The test returns Meson's skip code 77 on installs without it.
+        test('test_ocr_host', ocr_host_test)
+    endif
     tests = [
+        ['test_ocr_frame', [
+            'tests/test_ocr_frame.c','src/ocr/frame.c','src/presentation/geometry.c',
+        ]],
+        ['test_ocr_protocol', [
+            'tests/test_ocr_protocol.c','src/ocr/protocol.c',
+        ]],
+        ['test_presentation_geometry', [
+            'tests/test_presentation_geometry.c',
+            'src/presentation/geometry.c',
+        ]],
         ['test_adb_parser', [
             'tests/test_adb_parser.c',
             'src/adb/adb_device.c',

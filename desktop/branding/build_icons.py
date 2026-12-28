@@ -3,7 +3,7 @@ from pathlib import Path
 from PIL import Image
 
 d=Path(__file__).resolve().parent
-with Image.open(d/'scrcpy-studio-original.png') as src:
+with Image.open(d/'icon-app-scrcpy.webp') as src:
     if src.width!=src.height or src.width<256: raise ValueError("Expected square source of at least 256 px")
     icon=src.convert("RGBA")
     small=icon.resize((256,256),Image.Resampling.LANCZOS)

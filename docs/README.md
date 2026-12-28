@@ -1,8 +1,24 @@
 # Kế hoạch nâng cấp scrcpy 5.2
 
+## Ba tính năng bổ sung cho scrcpy Studio
+
+| Kế hoạch | Task | Ước lượng | Bản đầu |
+|---|---|---|---|
+| [Performance Profiler](09-performance-profiler.md) | P01–P08 | 2–3 tuần | Đã có tab đo; P01–P07 DONE, P08 VERIFY ([báo cáo fixture](reports/P01-P08-performance-profiler.md)) |
+| [Presentation Mode](10-presentation-mode.md) | D01–D08 | 3–5 tuần | Bản thử Windows: D01–D07 DONE, D08 VERIFY ([fixture](reports/D01-D08-presentation-mode.md)) |
+| [OCR + Translation](11-ocr-translation.md) | O01–O10 | 4–6 tuần | OCR thủ công EN local; dịch chưa có model ([báo cáo](reports/O01-O10-local-ocr.md)) |
+
+Ước lượng 9–14 tuần nếu một người thực hiện tuần tự, có máy thử và model phù hợp. Các nhánh này có bảng trạng thái riêng, không thay thế mốc M1–M6. Nên làm P trước để đo chi phí, D tiếp theo để dùng chung phép đổi tọa độ với O. Có thể bắt đầu từng nhánh độc lập. Khi làm việc theo ID, ưu tiên trạng thái của nhánh được giao so với nhật ký của nhánh khác.
+
+### Kiểm thử kết hợp trước khi phát hành
+
+- Cùng một phiên USB rồi LAN, so bản tắt cả ba, từng tính năng riêng, P+D và P+O trên cùng cảnh theo [01](01-benchmark.md). Ghi CPU, RAM, p95 khoảng cách frame, số mẫu bỏ và độ trễ thao tác. Không cộng gộp mức tăng 5% cho từng tính năng khi kiểm tra tổ hợp.
+- Bật D giữa lúc O đang dịch và khi đang ghi gốc. Xác minh không lộ phụ đề, cửa sổ khán giả vẫn đen trước xác nhận và tổ hợp ghi chưa che bị chặn. Thử chiều ngược lại. Nếu thiếu cơ chế lọc vùng, chỉ cho một trong D và O hoạt động.
+- Chuyển serial, đổi hướng, pause và reconnect. Biểu đồ không trộn dữ liệu, không tái sử dụng lớp che hoặc kết quả OCR cũ. Tắt cả ba và xác nhận CLI gốc vẫn hoạt động. Ghi bằng chứng vào [báo cáo](08-report-template.md) trước khi duyệt bản kết hợp.
+
 ## Bắt đầu với AI
 
-Đọc [AI.md](AI.md) và [nhật ký bàn giao](HANDOFF.md). Lần đầu bắt đầu ở **B01**. ID và trạng thái nằm trong bảng đầu mỗi file 01–07. Bảng M1–M6 ở cuối trang này ghi kết quả nghiệm thu toàn giai đoạn.
+Đọc [AI.md](AI.md) và [nhật ký bàn giao](HANDOFF.md). Với lộ trình lõi, tra bảng task 01–07 và trạng thái M1–M6 bên dưới. Với ba tính năng bổ sung, tra bảng task 09–11 và dùng [prompt tương ứng](../prompt/README.md). Luôn kiểm tra tiến độ hiện tại trước khi chọn task.
 
 Lệnh giao việc có thể dùng ngay:
 

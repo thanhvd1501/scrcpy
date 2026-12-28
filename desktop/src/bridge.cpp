@@ -49,12 +49,14 @@ struct SessionBridge::Manager {
     int listSentTick = 0;
     bool discardLine = false;
     bool exited = true;
+    bool profilerAvailable = false;
 };
 
 SessionBridge::SessionBridge(QObject *parent) : QObject(parent) {
     m_timer.setInterval(250);
     connect(&m_timer, &QTimer::timeout, this, &SessionBridge::tick);
     m_timer.start();
+    connect(&m_profiler,&ProfilerModel::serialChanged,this,&SessionBridge::updateProfilerAvailability);
     m_shutdownTimer.setSingleShot(true);
     m_shutdownTimer.setInterval(8000);
     connect(&m_shutdownTimer, &QTimer::timeout, this, [this] {
@@ -98,6 +100,7 @@ bool SessionBridge::readProfile(Session &s) {
     const auto profile = QJsonDocument::fromJson(file.read(32769)).object();
     if (profile.value(QStringLiteral("version")).toInt() != 1) return false;
     s.audioOnly = profile.value(QStringLiteral("audio_only")).toBool(false);
+    s.presentation = !s.audioOnly && profile.value("session_options").toObject().value("presentation").toBool(false);
     s.codec = s.audioOnly ? QStringLiteral("audio only") : profile.value(QStringLiteral("codec")).toString(QStringLiteral("h264"));
     s.fps = s.audioOnly ? 0 : profile.value(QStringLiteral("fps")).toInt(60);
     return true;
@@ -191,12 +194,14 @@ void SessionBridge::launch(Manager *m) {
     m->pendingWrites.clear();
     m->listRequest.clear();
     m->exited = false;
+    m->profilerAvailable = false;
     m->process->start(m_executable, {QStringLiteral("serve"), m->profile, m_adb});
 }
 
 void SessionBridge::processExited(Manager *m, const QString &why) {
     if (m->exited) return;
     m->exited = true;
+    m->profilerAvailable = false;
     m->pendingWrites.clear();
     m->listRequest.clear();
     m->line.clear();
@@ -208,6 +213,7 @@ void SessionBridge::processExited(Manager *m, const QString &why) {
         s.commandId.clear();
         s.previousCommandId.clear();
         s.metricsId.clear();
+        m_profiler.sessionState(s.serial,s.id,s.generation,false);
         s.codecActual = QVariant();
         s.fpsActual = QVariant();
         if (active(s)) {
@@ -223,6 +229,7 @@ void SessionBridge::processExited(Manager *m, const QString &why) {
         }
     }
     m_dirty = true;
+    updateProfilerAvailability();
     maybeFinishShutdown();
 }
 
@@ -330,7 +337,11 @@ void SessionBridge::acceptLine(Manager *m, const QByteArray &line) {
                 }
                 fresh.insert(serial, QVariantMap{{"serial", serial}, {"model", str(d, "model")}, {"state", state}});
             }
-            if (type == "devices") m->listRequest.clear();
+            if (type == "devices") {
+                m->listRequest.clear();
+                m->profilerAvailable = obj.value("capabilities").toArray().contains(QJsonValue("profiler_v1"));
+                updateProfilerAvailability();
+            }
             if (m_deviceMap != fresh) {
                 m_deviceMap = fresh;
                 m_dirty = true;
@@ -355,6 +366,10 @@ void SessionBridge::acceptLine(Manager *m, const QByteArray &line) {
         if (req != s.metricsId) return;
         s.metricsId.clear();
         if (generation != s.generation) return;
+        if (obj.value("capabilities").toArray().contains(QJsonValue("profiler_v1"))) m->profilerAvailable = true;
+        if (m->profilerAvailable && s.metricsProfilerRequested && s.state=="streaming")
+            m_profiler.ingest(s.serial,s.id,generation,obj.value("profiler").toObject());
+        updateProfilerAvailability();
         s.attempts = obj.value(QStringLiteral("attempts")).toInt();
         s.pid = number(obj.value(QStringLiteral("pid")));
         s.streamingMs = number(obj.value(QStringLiteral("streaming_ms")));
@@ -386,6 +401,8 @@ void SessionBridge::acceptLine(Manager *m, const QByteArray &line) {
             protocolError(m, QStringLiteral("invalid_generation"));
             return;
         }
+        if (type=="state_changed" && obj.value("capabilities").toArray().contains(QJsonValue("profiler_v1")))
+            m->profilerAvailable = true;
         if (generation > s.generation) {
             s.generation = generation;
             readProfile(s); // manager reloads the saved profile at each generation
@@ -419,6 +436,8 @@ void SessionBridge::acceptLine(Manager *m, const QByteArray &line) {
                 s.streamingMs = {};
             }
         }
+        m_profiler.sessionState(s.serial,s.id,s.generation,s.state=="streaming");
+        updateProfilerAvailability();
         m_dirty = true;
     } else if (type == "error") {
         s.error = str(obj, "code");
@@ -435,6 +454,25 @@ void SessionBridge::acceptLine(Manager *m, const QByteArray &line) {
         }
         m_dirty = true;
     } else protocolError(m, QStringLiteral("unknown_event"));
+}
+
+bool SessionBridge::profileInUse(const QString &path) const {
+    const auto candidate=canonical(path);
+    if (candidate.isEmpty()) return false;
+    auto same = [&candidate](const QString &other) {
+#ifdef Q_OS_WIN
+        return candidate.compare(other,Qt::CaseInsensitive)==0;
+#else
+        return candidate==other;
+#endif
+    };
+    if (same(m_defaultProfile)) return true; // required for future main-manager operations
+    for (auto it=m_managers.cbegin(); it!=m_managers.cend(); ++it)
+        if (same(it.key()) && !it.value()->exited && it.value()->process->state()!=QProcess::NotRunning)
+            return true;
+    return std::any_of(m_sessions.cbegin(),m_sessions.cend(),[&](const Session &s) {
+        return same(s.profile) && active(s);
+    });
 }
 
 void SessionBridge::refresh() {
@@ -463,6 +501,10 @@ void SessionBridge::startSession(const QString &serial, const QString &profilePa
         setError(QStringLiteral("invalid_profile"));
         return;
     }
+    if (record && s.presentation) {
+        setError(QStringLiteral("presentation_record_conflict"));
+        return;
+    }
     if (m_sessions.size() >= MaxSessions && !m_sessions.contains(serial)) {
         for (auto it = m_sessions.begin(); it != m_sessions.end(); ++it) {
             if (!active(it.value()) && !m_deviceMap.contains(it.key())) {
@@ -487,7 +529,9 @@ void SessionBridge::startSession(const QString &serial, const QString &profilePa
         s.error = QStringLiteral("manager_unavailable");
         s.state = QStringLiteral("error");
     }
+    m_profiler.sessionState(serial,s.id,s.generation,false);
     m_sessions.insert(serial, s);
+    updateProfilerAvailability();
     m_dirty = true;
 }
 
@@ -505,6 +549,7 @@ void SessionBridge::stopSession(const QString &serial) {
     s.command = QStringLiteral("stop");
     s.commandId = id;
     s.state = QStringLiteral("stopping");
+    m_profiler.sessionState(serial,s.id,s.generation,false);
     m_dirty = true;
 }
 
@@ -575,6 +620,13 @@ void SessionBridge::publish() {
     }
 }
 
+void SessionBridge::updateProfilerAvailability() {
+    const auto serial=m_profiler.serial();
+    const auto it=m_sessions.constFind(serial);
+    const auto *owner=m_managers.value(it==m_sessions.cend()?m_defaultProfile:it->profile,nullptr);
+    m_profiler.setAvailable(!serial.isEmpty() && !m_shuttingDown && owner && !owner->exited && owner->profilerAvailable);
+}
+
 void SessionBridge::tick() {
     ++m_tick;
     if (!m_shuttingDown) {
@@ -583,6 +635,18 @@ void SessionBridge::tick() {
             if (!m->listRequest.isEmpty() && m_tick - m->listSentTick >= 16) protocolError(m, QStringLiteral("adb_stale"));
             refresh();
         }
+        // Select a deterministic, bounded set. Prefer the current detail; background
+        // collection is opt-in and cannot increase legacy metrics polling frequency.
+        QStringList tracked;
+        const auto selected=m_profiler.serial();
+        for (const Session &s:m_sessions) {
+            const auto *owner=m_managers.value(s.profile,nullptr);
+            if (s.state=="streaming" && owner && !owner->exited && owner->profilerAvailable
+                    && m_profiler.wants(s.serial)) tracked.append(s.serial);
+        }
+        tracked.sort();
+        if (tracked.removeOne(selected)) tracked.prepend(selected);
+        if (tracked.size()>ProfilerModel::MaxTracked) tracked=tracked.mid(0,ProfilerModel::MaxTracked);
         for (Session &s : m_sessions) {
             if ((s.fpsActual.isValid() || s.codecActual.isValid()) && m_tick - s.actualSampleTick > 8) {
                 s.fpsActual = QVariant();
@@ -591,10 +655,16 @@ void SessionBridge::tick() {
             }
             if (active(s) && (s.metricsId.isEmpty() || m_tick - s.metricsSentTick >= 16)) {
                 s.metricsSentTick = m_tick;
-                s.metricsId = send(m_managers.value(s.profile, nullptr), QStringLiteral("get_metrics"), s.id);
+                auto *owner=m_managers.value(s.profile,nullptr);
+                QJsonObject fields;
+                s.metricsProfilerRequested=owner && owner->profilerAvailable && tracked.contains(s.serial);
+                // No extra request field at all is sent to an old v1 manager.
+                if (owner && owner->profilerAvailable) fields.insert("profiler",s.metricsProfilerRequested);
+                s.metricsId = send(owner, QStringLiteral("get_metrics"), s.id,fields);
             }
         }
     }
+    updateProfilerAvailability();
     publish();
 }
 
@@ -602,6 +672,8 @@ void SessionBridge::shutdown() {
     if (m_shuttingDown) return;
     m_shuttingDown = true;
     setConnected(false);
+    m_profiler.setEnabled(false);
+    updateProfilerAvailability();
     emit shuttingDownChanged();
     for (Manager *m : m_managers) {
         m->pendingWrites.clear();

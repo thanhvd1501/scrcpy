@@ -1,6 +1,7 @@
 #include "cli.h"
 
 #include <assert.h>
+#include <ctype.h>
 #include <getopt.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -75,6 +76,9 @@ enum {
     OPT_KILL_ADB_ON_CLOSE,
     OPT_TIME_LIMIT,
     OPT_PRESENT_SAMPLES,
+    OPT_PRESENTATION,
+    OPT_PRESENTATION_DISPLAY,
+    OPT_OCR_WORKER,
     OPT_ADAPTIVE_BIT_RATE,
     OPT_TELEMETRY,
     OPT_TELEMETRY_ANDROID,
@@ -737,6 +741,16 @@ static const struct sc_option options[] = {
         .text = "Disable window aspect ratio lock.",
     },
     {
+        .longopt_id = OPT_OCR_WORKER,
+        .longopt = "ocr-worker",
+        .argdesc = "absolute-exe",
+        .text = "Optional trusted LOCAL Windows OCR worker. Alt+Shift+F10 "
+                "selects one region in a video session. No automatic download, "
+                "network fallback or capture outside the chosen region. "
+                "GPU sources are unsupported in this first manual mode; "
+                "presentation and OCR are mutually exclusive.",
+    },
+    {
         .longopt_id = OPT_ORIENTATION,
         .longopt = "orientation",
         .argdesc = "value",
@@ -939,6 +953,24 @@ static const struct sc_option options[] = {
                 "connected over USB), enables TCP/IP mode, then connects to "
                 "this address before starting.\n"
                 "Prefix the address with a '+' to force a reconnection.",
+    },
+    {
+        .longopt_id = OPT_PRESENTATION,
+        .longopt = "presentation",
+        .text = "Experimental Windows presentation: open a private editor and "
+                "a separate BLACK audience window. Confirm in the private "
+                "editor to show the masked image. Share only the audience "
+                "window; desktop, audio and the original window are NOT "
+                "masked. Masks do not track scrolling. Incompatible with raw "
+                "recording, V4L2 and non-display video.",
+    },
+    {
+        .longopt_id = OPT_PRESENTATION_DISPLAY,
+        .longopt = "presentation-display",
+        .argdesc = "index",
+        .text = "Initial audience monitor (1-based SDL display list, 1-32). "
+                "Requires --presentation; changing the monitor requires "
+                "confirmation again.",
     },
     {
         .longopt_id = OPT_PRESENT_SAMPLES,
@@ -2875,6 +2907,36 @@ parse_args_with_getopt(struct scrcpy_cli_args *args, int argc, char *argv[],
             case OPT_PRINT_FPS:
                 opts->start_fps_counter = true;
                 break;
+            case OPT_OCR_WORKER: {
+#ifndef _WIN32
+                LOGE("--ocr-worker is supported on Windows only");
+                return false;
+#else
+                size_t len = strlen(optarg);
+                if (len < 7 || !isalpha((unsigned char)optarg[0]) || optarg[1] != ':'
+                        || (optarg[2] != '/' && optarg[2] != '\\')
+                        || optarg[len-4] != '.' || tolower((unsigned char)optarg[len-3]) != 'e'
+                        || tolower((unsigned char)optarg[len-2]) != 'x'
+                        || tolower((unsigned char)optarg[len-1]) != 'e') {
+                    LOGE("--ocr-worker requires an absolute local Windows .exe path");
+                    return false;
+                }
+                opts->ocr_worker = optarg;
+                break;
+#endif
+            }
+            case OPT_PRESENTATION:
+                opts->presentation = true;
+                break;
+            case OPT_PRESENTATION_DISPLAY: {
+                long index;
+                if (!parse_integer_arg(optarg, &index, false, 1, 32,
+                                       "presentation display")) {
+                    return false;
+                }
+                opts->presentation_display = (uint32_t) index;
+                break;
+            }
             case OPT_PRESENT_SAMPLES:
                 if (!*optarg) {
                     LOGE("--present-samples requires a non-empty file path");
@@ -3201,6 +3263,15 @@ validate_args(struct scrcpy_cli_args *args) {
         return false;
     }
 
+    if (opts->presentation_display && !opts->presentation) {
+        LOGE("--presentation-display requires --presentation");
+        return false;
+    }
+    if (opts->presentation && !sc_presentation_allowed(opts)) {
+        LOGE("Presentation requires Windows display video playback "
+             "without raw recording, V4L2, OTG or list mode");
+        return false;
+    }
     if (opts->present_samples_filename) {
         if (!opts->video || !opts->video_playback || !opts->window
                 || otg || opts->list) {

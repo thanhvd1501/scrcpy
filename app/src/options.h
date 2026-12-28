@@ -270,6 +270,7 @@ struct sc_port_range {
 
 struct scrcpy_options {
     const char *serial;
+    const char *ocr_worker; // optional trusted absolute local OCR worker executable
     const char *crop;
     const char *record_filename;
     const char *present_samples_filename;
@@ -336,6 +337,8 @@ struct scrcpy_options {
 #endif
     bool show_touches;
     bool fullscreen;
+    bool presentation; // opt-in; audience starts black
+    uint32_t presentation_display; // 0=current/default, 1-based SDL display list
     bool always_on_top;
     bool control;
     bool video_playback;
@@ -386,6 +389,10 @@ struct scrcpy_options {
     bool ignore_video_encoder_constraints;
     bool update_terminal_title;
 };
+
+// One authorization gate for startup and the runtime presentation shortcut.
+bool
+sc_presentation_allowed(const struct scrcpy_options *opts);
 
 extern const struct scrcpy_options scrcpy_options_default;
 

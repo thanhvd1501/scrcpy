@@ -31,6 +31,10 @@ pub struct SessionOptions {
     pub fullscreen: bool,
     #[serde(skip_serializing_if = "is_false")]
     pub always_on_top: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub presentation: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub software_decode: bool,
 }
 fn is_false(value: &bool) -> bool {
     !*value
@@ -61,6 +65,8 @@ impl SessionOptions {
             (self.no_control, "--no-control"),
             (video && self.fullscreen, "--fullscreen"),
             (video && self.always_on_top, "--always-on-top"),
+            (video && self.presentation, "--presentation"),
+            (video && self.software_decode, "--hwdec=disabled"),
         ] {
             if enabled {
                 args.push(flag.into());
@@ -95,6 +101,9 @@ pub fn executable(p: &Path) -> bool {
         && (!cfg!(windows) || p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")))
 }
 impl Profile {
+    pub fn presentation_enabled(&self) -> bool {
+        self.session_options.presentation && !self.audio_only
+    }
     pub fn args(&self, serial: &str) -> Vec<String> {
         let mut a = vec![
             format!("--serial={serial}"),
